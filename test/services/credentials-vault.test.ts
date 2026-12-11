@@ -151,6 +151,14 @@ describe('credentials vault file fallback', function () {
       expect(mode(target)).to.equal(0o644)
     })
 
+    it('rejects it before the file is parsed (a non-JSON target must not be parsed)', async () => {
+      fs.writeFileSync(target, 'not json')
+      expect(await makeVault().getSessionId()).to.equal(null)
+      // A parse attempt would report a corrupt file; the trust check must report the link instead.
+      expect(warnings.join('\n')).to.contain('regular file')
+      expect(warnings.join('\n')).to.not.contain('corrupt')
+    })
+
     it('clear never rejects and does not change the target', async () => {
       await makeVault().clear()
       expect(warnings.join('\n')).to.contain('could not remove')
@@ -194,12 +202,13 @@ describe('credentials vault file fallback', function () {
       expect(fs.readFileSync(file, 'utf8')).to.equal('{"sessionId":"existing"}')
     })
 
-    it('ignores a session file owned by someone else on read, and refuses to write', async () => {
-      const uid = fs.statSync(file).uid
-      process.getuid = () => uid + 1
-
-      expect(await makeVault().getSessionId()).to.equal(null)
-      expect(warnings.join('\n')).to.contain('not owned by the current user')
+    it('still returns the session on read when the directory cannot be tightened, and fails closed on write', async () => {
+      originalChmod(dir, 0o755)
+      fs.chmodSync = (): void => {
+        throw Object.assign(new Error('EROFS'), { code: 'EROFS' })
+      }
+      expect(await makeVault().getSessionId()).to.equal('existing')
+      expect(warnings.join('\n')).to.contain(`Cannot restrict permissions of ${dir}`)
 
       let error: unknown
       await makeVault()
@@ -208,6 +217,41 @@ describe('credentials vault file fallback', function () {
       expect(error).to.be.instanceOf(CredentialsStorageError)
       expect(fs.readFileSync(file, 'utf8')).to.equal('{"sessionId":"existing"}')
     })
+
+    it('ignores a session file owned by someone else on read, and refuses to write', async () => {
+      const uid = fs.statSync(file).uid
+      process.getuid = () => uid + 1
+
+      expect(await makeVault().getSessionId()).to.equal(null)
+      // The message must name the file; the directory message names only the directory.
+      expect(warnings.join('\n')).to.contain(`${NAME}.json is not owned by the current user`)
+
+      let error: unknown
+      await makeVault()
+        .setSessionId('new')
+        .catch((e) => (error = e))
+      expect(error).to.be.instanceOf(CredentialsStorageError)
+      expect((error as Error).message).to.contain(`${NAME}.json is not owned by the current user`)
+      expect(fs.readFileSync(file, 'utf8')).to.equal('{"sessionId":"existing"}')
+    })
+  })
+
+  it('reports a corrupt session file as such, with the next step, not as a directory problem', async () => {
+    fs.mkdirSync(dir, { mode: 0o700 })
+    fs.writeFileSync(file, '{"sessionId":')
+
+    expect(await makeVault().getSessionId()).to.equal(null)
+    expect(warnings.join('\n')).to.contain('could not be read')
+    expect(warnings.join('\n')).to.contain('affinidi start')
+    expect(warnings.join('\n')).to.not.contain('credentials directory')
+
+    let error: unknown
+    await makeVault()
+      .setSessionId('new')
+      .catch((e) => (error = e))
+    expect(error).to.be.instanceOf(CredentialsStorageError)
+    expect((error as Error).message).to.contain('could not be read')
+    expect((error as Error).message).to.contain('affinidi start')
   })
 
   it('does not touch the fallback when the keychain works', async () => {
