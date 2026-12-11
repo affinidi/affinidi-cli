@@ -46,22 +46,26 @@ export class CredentialsStorageError extends Error {
   }
 }
 
-// Fails closed: if the directory cannot be proven to be a private directory of the current user,
-// nothing is written to it.
+// A symbolic-link directory (for example dotfiles managed by stow or chezmoi) is followed, and the real
+// directory is validated. Fails closed: if it cannot be proven to be a directory owned by the current
+// user, nothing is read from or written to it.
 function ensureSecureDirectory(dir: string): void {
-  let stat = fs.lstatSync(dir, { throwIfNoEntry: false })
-  if (!stat) {
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })) {
     fs.mkdirSync(dir, { recursive: true, mode: DIR_MODE })
-    stat = fs.lstatSync(dir)
   }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new CredentialsStorageError(`${dir} must be a regular directory, not a symbolic link or file`)
+  const realDir = fs.realpathSync(dir)
+  const stat = fs.statSync(realDir)
+  if (!stat.isDirectory()) {
+    throw new CredentialsStorageError(`${dir} must be a directory`)
   }
   if (isWindows) return
   if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-    throw new CredentialsStorageError(`${dir} is not owned by the current user`)
+    throw new CredentialsStorageError(`${realDir} is not owned by the current user`)
   }
-  fs.chmodSync(dir, DIR_MODE)
+  // Only the group and other permission bits (the lowest six) matter here.
+  if (stat.mode % 0o100 !== 0) {
+    fs.chmodSync(realDir, DIR_MODE)
+  }
 }
 
 export function createFallbackStore(cwd: string, configName: string): Conf<Credentials> {
@@ -76,7 +80,7 @@ export function createFallbackStore(cwd: string, configName: string): Conf<Crede
 }
 
 export class CredentialsVault {
-  private warned = false
+  private readonly warnings = new Set<string>()
   private fallbackStore?: Conf<Credentials>
 
   // The store is created lazily so the directory only appears when the fallback is used.
@@ -95,8 +99,33 @@ export class CredentialsVault {
     return fs.existsSync(this.fallbackPath)
   }
 
+  private warn(message: string): void {
+    if (this.warnings.has(message)) return
+    this.warnings.add(message)
+    console.warn(`Warning: ${message}`)
+  }
+
+  // The file must be a regular file owned by the current user. It is inspected with lstat, so nothing
+  // behind a symbolic link is ever read, written or changed. A missing file is fine.
+  // Call it only after the directory has been validated (by creating the store).
+  private assertTrustedFile(): void {
+    let stat: fs.Stats
+    try {
+      stat = fs.lstatSync(this.fallbackPath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw new CredentialsStorageError(`Cannot inspect ${this.fallbackPath}`, { cause: error })
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new CredentialsStorageError(`${this.fallbackPath} must be a regular file, not a symbolic link`)
+    }
+    if (!isWindows && typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+      throw new CredentialsStorageError(`${this.fallbackPath} is not owned by the current user`)
+    }
+  }
+
   // Tighten a file created by an earlier CLI version with default permissions.
-  private restrictFallbackFile(): void {
+  private tightenFileMode(): void {
     if (isWindows) return
     try {
       fs.chmodSync(this.fallbackPath, FILE_MODE)
@@ -106,15 +135,6 @@ export class CredentialsVault {
     }
   }
 
-  private warnOnce(): void {
-    if (this.warned) return
-    this.warned = true
-    const protection = isWindows ? 'protected by your user profile permissions' : 'owner-only permissions'
-    console.warn(
-      `Warning: the system keychain is unavailable. The session is stored in ${this.fallbackPath} (${protection}).`,
-    )
-  }
-
   async clear(): Promise<void> {
     try {
       this.keychain().deletePassword()
@@ -122,10 +142,12 @@ export class CredentialsVault {
       if (!this.hasFallbackFile()) return
       // Callers do not await clear() on error paths, so it must never reject.
       try {
-        this.restrictFallbackFile()
-        this.store.clear()
+        const store = this.store
+        this.assertTrustedFile()
+        this.tightenFileMode()
+        store.clear()
       } catch (clearError) {
-        console.warn(`Warning: could not remove the stored session at ${this.fallbackPath}. Delete it manually.`)
+        this.warn(`could not remove the stored session at ${this.fallbackPath}. Delete it manually.`)
       }
     }
   }
@@ -135,10 +157,21 @@ export class CredentialsVault {
       return this.keychain().getPassword()
     } catch (error) {
       if (!this.hasFallbackFile()) return null
-      this.restrictFallbackFile()
-      const sessionId = this.store.get('sessionId') ?? null
-      if (sessionId) this.warnOnce()
-      return sessionId
+      // Reads must not lock the user out. A directory or file that cannot be trusted is skipped (the user
+      // logs in again); a file whose permissions merely cannot be tightened is still read, with a warning.
+      try {
+        const store = this.store
+        this.assertTrustedFile()
+        try {
+          this.tightenFileMode()
+        } catch (tightenError) {
+          this.warn(`${(tightenError as Error).message}. Delete the file and log in again to fix this.`)
+        }
+        return store.get('sessionId') ?? null
+      } catch (readError) {
+        this.warn(`ignoring the stored session: ${readError instanceof Error ? readError.message : 'unreadable'}`)
+        return null
+      }
     }
   }
 
@@ -146,11 +179,14 @@ export class CredentialsVault {
     try {
       this.keychain().setPassword(value)
     } catch (error) {
-      // The store (and its directory check) is created before anything is written.
+      // Writes fail closed: the directory and any existing file are validated before anything is written.
       const store = this.store
-      this.warnOnce()
+      this.assertTrustedFile()
+      this.tightenFileMode()
+      const protection = isWindows ? 'protected by your user profile permissions' : 'owner-only permissions'
+      this.warn(`the system keychain is unavailable. The session is stored in ${this.fallbackPath} (${protection}).`)
       store.set('sessionId', value)
-      this.restrictFallbackFile()
+      this.tightenFileMode()
     }
   }
 }

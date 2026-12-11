@@ -73,6 +73,8 @@ describe('credentials vault file fallback', function () {
     await vault.setSessionId('secret-value-456')
     expect(warnings).to.have.length(1)
     expect(warnings[0]).to.contain('keychain is unavailable')
+    await makeVault().getSessionId() // a later process only reading must stay silent
+    expect(warnings).to.have.length(1)
     expect(warnings[0]).to.not.contain('secret-value') // never prints the session value itself
   })
 
@@ -110,29 +112,102 @@ describe('credentials vault file fallback', function () {
     expect(await makeVault().getSessionId()).to.equal(null)
   })
 
-  it('refuses to store the session when the directory is a symbolic link', async () => {
-    const target = path.join(root, 'elsewhere')
+  it('follows a symbolic-link directory owned by the user (dotfile managers)', async () => {
+    const target = path.join(root, 'dotfiles-affinidi')
     fs.mkdirSync(target, { mode: 0o755 })
     fs.symlinkSync(target, dir)
 
-    let error: unknown
-    await makeVault()
-      .setSessionId('fake-session')
-      .catch((e) => (error = e))
+    await makeVault().setSessionId('fake-session')
 
-    expect(error).to.be.instanceOf(CredentialsStorageError)
-    expect(fs.readdirSync(target)).to.deep.equal([])
-    expect(mode(target)).to.equal(0o755) // the symlink target is not modified either
+    expect(mode(path.join(target, `${NAME}.json`))).to.equal(0o600)
+    expect(mode(target)).to.equal(0o700)
+    expect(await makeVault().getSessionId()).to.equal('fake-session')
   })
 
-  it('clear never rejects, even when the fallback cannot be secured', async () => {
-    const target = path.join(root, 'elsewhere')
-    fs.mkdirSync(target)
-    fs.writeFileSync(path.join(target, `${NAME}.json`), '{"sessionId":"x"}')
-    fs.symlinkSync(target, dir)
+  describe('with a symbolic-link credentials file', () => {
+    let target: string
 
-    await makeVault().clear()
-    expect(warnings.join('\n')).to.contain('could not remove')
+    beforeEach(() => {
+      fs.mkdirSync(dir, { mode: 0o700 })
+      target = path.join(root, 'outside.json')
+      fs.writeFileSync(target, '{"sessionId":"outside"}')
+      fs.chmodSync(target, 0o644)
+      fs.symlinkSync(target, file)
+    })
+
+    it('refuses to write through it and leaves the target untouched', async () => {
+      let error: unknown
+      await makeVault()
+        .setSessionId('fake-session')
+        .catch((e) => (error = e))
+
+      expect(error).to.be.instanceOf(CredentialsStorageError)
+      expect(fs.readFileSync(target, 'utf8')).to.equal('{"sessionId":"outside"}')
+      expect(mode(target)).to.equal(0o644)
+    })
+
+    it('does not read it, and does not change the target', async () => {
+      expect(await makeVault().getSessionId()).to.equal(null)
+      expect(mode(target)).to.equal(0o644)
+    })
+
+    it('clear never rejects and does not change the target', async () => {
+      await makeVault().clear()
+      expect(warnings.join('\n')).to.contain('could not remove')
+      expect(mode(target)).to.equal(0o644)
+      expect(fs.readFileSync(target, 'utf8')).to.equal('{"sessionId":"outside"}')
+    })
+  })
+
+  describe('when permissions cannot be tightened or the owner differs', () => {
+    const originalChmod = fs.chmodSync
+    const originalGetuid = process.getuid
+
+    afterEach(() => {
+      fs.chmodSync = originalChmod
+      process.getuid = originalGetuid
+    })
+
+    beforeEach(() => {
+      fs.mkdirSync(dir, { mode: 0o700 })
+      fs.writeFileSync(file, '{"sessionId":"existing"}')
+      fs.chmodSync(file, 0o644)
+    })
+
+    it('still returns the session on read when chmod fails, with a warning', async () => {
+      fs.chmodSync = (): void => {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      }
+      expect(await makeVault().getSessionId()).to.equal('existing')
+      expect(warnings.join('\n')).to.contain('Cannot restrict permissions')
+    })
+
+    it('fails closed on write when chmod fails', async () => {
+      fs.chmodSync = (): void => {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      }
+      let error: unknown
+      await makeVault()
+        .setSessionId('new')
+        .catch((e) => (error = e))
+      expect(error).to.be.instanceOf(CredentialsStorageError)
+      expect(fs.readFileSync(file, 'utf8')).to.equal('{"sessionId":"existing"}')
+    })
+
+    it('ignores a session file owned by someone else on read, and refuses to write', async () => {
+      const uid = fs.statSync(file).uid
+      process.getuid = () => uid + 1
+
+      expect(await makeVault().getSessionId()).to.equal(null)
+      expect(warnings.join('\n')).to.contain('not owned by the current user')
+
+      let error: unknown
+      await makeVault()
+        .setSessionId('new')
+        .catch((e) => (error = e))
+      expect(error).to.be.instanceOf(CredentialsStorageError)
+      expect(fs.readFileSync(file, 'utf8')).to.equal('{"sessionId":"existing"}')
+    })
   })
 
   it('does not touch the fallback when the keychain works', async () => {

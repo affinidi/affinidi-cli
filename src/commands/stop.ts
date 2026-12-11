@@ -11,7 +11,7 @@ export class Stop extends BaseCommand<typeof Stop> {
 
   public async run(): Promise<void> {
     const { flags } = await this.parse(Stop)
-    const sessionId = credentialsVault.getSessionId()
+    const sessionId = await credentialsVault.getSessionId()
     if (!sessionId) {
       this.warn('You are not logged in')
       return
