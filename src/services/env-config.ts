@@ -1,8 +1,8 @@
-import * as dotenv from 'dotenv'
 import z from 'zod'
 import { LogLevel } from './affinidi/logger/logger-adapter.js'
 
-dotenv.config()
+// NOTE: A `.env` file from the working directory is intentionally NOT loaded.
+//       Configuration comes only from the process environment.
 
 const envSchema = z.object({
   AFFINIDI_CLI_ENVIRONMENT: z.enum(['local', 'dev', 'prod']).default('prod'),
