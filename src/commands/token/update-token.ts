@@ -44,7 +44,7 @@ export class UpdateToken extends BaseCommand<typeof UpdateToken> {
     const promptFlags = await promptRequiredParameters(['token-id', 'name', 'key-id', 'public-key-file'], flags)
 
     const schema = z.object({
-      'token-id': z.string().max(INPUT_LIMIT).uuid(),
+      'token-id': z.string().max(INPUT_LIMIT).guid('Invalid UUID'),
       name: z.string().min(8).max(INPUT_LIMIT),
       algorithm: z.nativeEnum(SupportedAlgorithms),
       'key-id': z.string().max(INPUT_LIMIT),

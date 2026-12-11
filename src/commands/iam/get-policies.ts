@@ -48,7 +48,7 @@ export class GetPolicies extends BaseCommand<typeof GetPolicies> {
       })),
     })
     const schema = z.object({
-      'principal-id': z.string().max(INPUT_LIMIT).uuid(),
+      'principal-id': z.string().max(INPUT_LIMIT).guid('Invalid UUID'),
       'principal-type': z.nativeEnum(PrincipalTypes),
     })
     const validatedFlags = schema.parse(promptFlags)

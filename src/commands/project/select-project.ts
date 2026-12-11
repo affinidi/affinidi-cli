@@ -24,7 +24,7 @@ export class SelectProject extends BaseCommand<typeof SelectProject> {
 
   public async run(): Promise<ProjectDto> {
     const { flags } = await this.parse(SelectProject)
-    const schema = z.string().max(INPUT_LIMIT).uuid().optional()
+    const schema = z.string().max(INPUT_LIMIT).guid('Invalid UUID').optional()
     let projectId = schema.parse(flags['project-id'])
 
     ux.action.start('Fetching available projects')

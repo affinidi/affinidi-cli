@@ -39,7 +39,7 @@ export class CreateQuery extends BaseCommand<typeof CreateQuery> {
     const promptFlags = await promptRequiredParameters(['configuration-id', 'name', 'file'], flags)
 
     const flagsSchema = z.object({
-      'configuration-id': z.string().max(INPUT_LIMIT).uuid(),
+      'configuration-id': z.string().max(INPUT_LIMIT).guid('Invalid UUID'),
       name: z.string().min(3).max(INPUT_LIMIT),
       description: z.string().max(INPUT_LIMIT).optional(),
       file: z.string(),
