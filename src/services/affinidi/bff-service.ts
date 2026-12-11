@@ -80,10 +80,13 @@ export class BFFService {
     }
   }
 
-  public async getSessionId(state: string): Promise<string> {
+  public async getSessionId(state: string, exchangeCode: string): Promise<string> {
     const headers = await getBFFHeaders()
     try {
-      const res = await instance.get('/api/session-id', { params: { state: state }, headers })
+      const res = await instance.get('/api/session-id', {
+        params: { state, exchange_code: exchangeCode },
+        headers,
+      })
       return res.data.sessionId
     } catch (error) {
       handleServiceError(error)
