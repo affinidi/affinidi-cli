@@ -22,7 +22,7 @@ export class DeleteToken extends BaseCommand<typeof DeleteToken> {
     const { flags } = await this.parse(DeleteToken)
     const promptFlags = await promptRequiredParameters(['token-id'], flags)
 
-    const schema = z.string().max(INPUT_LIMIT).uuid()
+    const schema = z.string().max(INPUT_LIMIT).guid('Invalid UUID')
     const tokenId = schema.parse(promptFlags['token-id'])
 
     ux.action.start('Deleting Personal Access Token')

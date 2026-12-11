@@ -62,7 +62,7 @@ export class UpdateIssuanceConfig extends BaseCommand<typeof UpdateIssuanceConfi
     const promptFlags = await promptRequiredParameters(['id'], flags)
 
     const flagsSchema = z.object({
-      id: z.string().max(INPUT_LIMIT).uuid(),
+      id: z.string().max(INPUT_LIMIT).guid('Invalid UUID'),
       'wallet-id': z.string().max(INPUT_LIMIT).optional(),
       name: z.string().max(INPUT_LIMIT).optional(),
       description: z.string().max(INPUT_LIMIT).optional(),

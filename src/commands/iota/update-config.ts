@@ -72,7 +72,7 @@ export class UpdateIotaConfig extends BaseCommand<typeof UpdateIotaConfig> {
     const { flags } = await this.parse(UpdateIotaConfig)
     const promptFlags = await promptRequiredParameters(['id'], flags)
 
-    const flagsSchema = z.object({ id: z.string().max(INPUT_LIMIT).uuid() })
+    const flagsSchema = z.object({ id: z.string().max(INPUT_LIMIT).guid('Invalid UUID') })
     const validatedFlags = flagsSchema.parse(promptFlags)
 
     const MODE_REDIRECT = CreateIotaConfigurationInputModeEnum.Redirect

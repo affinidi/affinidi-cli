@@ -54,7 +54,7 @@ export class UpdatePolicies extends BaseCommand<typeof UpdatePolicies> {
       })),
     })
     const flagsSchema = z.object({
-      'principal-id': z.string().max(INPUT_LIMIT).uuid(),
+      'principal-id': z.string().max(INPUT_LIMIT).guid('Invalid UUID'),
       'principal-type': z.nativeEnum(PrincipalTypes),
       file: z.string().optional(),
     })
