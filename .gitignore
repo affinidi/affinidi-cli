@@ -49,7 +49,6 @@ out
 
 # dotenv environment variables file
 .env*
-!.env.example
 .npmrc
 
 *.pem
