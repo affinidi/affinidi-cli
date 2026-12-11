@@ -69,7 +69,16 @@ export class BFFAuthProvider implements AuthProvider {
           this.handleError({ reject, req, res, timeout })
           this.shutDownServer(server)
         } else {
-          await this.handleSuccess({ privateKey, resolve, reject, res, timeout, state })
+          const exchangeCode = req.query.exchange_code
+          await this.handleSuccess({
+            privateKey,
+            resolve,
+            reject,
+            res,
+            timeout,
+            state,
+            exchangeCode: typeof exchangeCode === 'string' ? exchangeCode : undefined,
+          })
           this.shutDownServer(server)
         }
       })
@@ -89,7 +98,11 @@ export class BFFAuthProvider implements AuthProvider {
    * Handles `Success` case when the user accepts
    * the access to the personal data.
    * This is the example of the accept endpoint call:
-   * http://127.0.0.1:64287/callback
+   * http://127.0.0.1:64287/callback?exchange_code=<one-time code>
+   *
+   * The BFF sends the one-time exchange code only to the browser that completed the login, via
+   * this loopback redirect. The session can only be collected with both the state and the code,
+   * so a login link started by someone else cannot hand them the session.
    * @param params
    * @private
    */
@@ -100,16 +113,21 @@ export class BFFAuthProvider implements AuthProvider {
     res: express.Response
     timeout: NodeJS.Timeout
     state: string
+    exchangeCode: string | undefined
   }) {
-    const { privateKey, resolve, reject, res, timeout, state } = params
+    const { privateKey, resolve, reject, res, timeout, state, exchangeCode } = params
 
     clearTimeout(timeout)
     try {
+      if (!exchangeCode) {
+        throw new Error('Exchange code missing from the login callback')
+      }
+
       this.logger.debug(`Getting sessionId for state: ${JSON.stringify(state)}`)
-      const encryptedSessionIdBase64 = await bffService.getSessionId(state)
+      const encryptedSessionIdBase64 = await bffService.getSessionId(state, exchangeCode)
       const encryptedSessionId = Buffer.from(encryptedSessionIdBase64, 'base64').toString('utf-8')
       const sessionId = await decryptSessionIdWithPrivateKey(encryptedSessionId, privateKey)
-      this.logger.debug(`Received session: ${JSON.stringify(sessionId)}`)
+      this.logger.debug('Received session')
       await credentialsVault.setSessionId(sessionId)
       this.logger.debug('Session stored in vault')
       resolve(sessionId)

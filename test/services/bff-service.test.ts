@@ -30,4 +30,17 @@ describe('bffService', () => {
       expect(url.href).to.equal(AUTH_URL)
     })
   })
+
+  describe('getSessionId', () => {
+    it('collects the session with both the state and the one-time exchange code', async () => {
+      nock(config.bffHost)
+        .get('/api/session-id')
+        .query({ state: 'abc', exchange_code: 'one-time-code' })
+        .reply(200, { sessionId: 'encrypted-session-id' })
+
+      const sessionId = await bffService.getSessionId('abc', 'one-time-code')
+
+      expect(sessionId).to.equal('encrypted-session-id')
+    })
+  })
 })
