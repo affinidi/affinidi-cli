@@ -67,8 +67,8 @@
     "open": "^10.1.0",
     "tcp-port-used": "^1.0.2",
     "uuid": "^11.1.1",
-    "zod": "^3.23.8",
-    "zod-validation-error": "^3.3.0"
+    "zod": "^4.6.7",
+    "zod-validation-error": "^5.0.1"
   },
   "devDependencies": {
     "@oclif/test": "^4.0.7",
