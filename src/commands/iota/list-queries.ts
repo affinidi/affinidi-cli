@@ -24,7 +24,7 @@ export class ListQueries extends BaseCommand<typeof ListQueries> {
     const promptFlags = await promptRequiredParameters(['configuration-id'], flags)
 
     const schema = z.object({
-      'configuration-id': z.string().min(1).max(INPUT_LIMIT).guid(),
+      'configuration-id': z.string().min(1).max(INPUT_LIMIT).guid('Invalid uuid'),
     })
     const validatedFlags = schema.parse(promptFlags)
 

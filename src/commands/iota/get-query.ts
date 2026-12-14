@@ -28,8 +28,8 @@ export class GetQuery extends BaseCommand<typeof GetQuery> {
     const promptFlags = await promptRequiredParameters(['configuration-id', 'query-id'], flags)
 
     const schema = z.object({
-      'configuration-id': z.string().min(1).max(INPUT_LIMIT).guid(),
-      'query-id': z.string().min(1).max(INPUT_LIMIT).guid(),
+      'configuration-id': z.string().min(1).max(INPUT_LIMIT).guid('Invalid uuid'),
+      'query-id': z.string().min(1).max(INPUT_LIMIT).guid('Invalid uuid'),
     })
     const validatedFlags = schema.parse(promptFlags)
 

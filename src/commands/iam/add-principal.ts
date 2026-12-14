@@ -47,7 +47,7 @@ export class AddPrincipal extends BaseCommand<typeof AddPrincipal> {
       })),
     })
     const schema = z.object({
-      'principal-id': z.string().max(INPUT_LIMIT).guid(),
+      'principal-id': z.string().max(INPUT_LIMIT).guid('Invalid uuid'),
       'principal-type': z.nativeEnum(PrincipalTypes),
     })
     const validatedFlags = schema.parse(promptFlags)
