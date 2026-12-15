@@ -58,6 +58,8 @@ export abstract class BaseCommand<T extends typeof Command> extends Command {
         issueSeparator: '\n- ',
         prefix: 'Validation errors found',
         prefixSeparator: ':\n- ',
+        // Keep our own messages as written (for example flag names in lowercase).
+        forceTitleCase: false,
       })
       message += validationError
       return super.catch(new CLIError(message))

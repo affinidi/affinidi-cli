@@ -23,7 +23,7 @@ export class GetToken extends BaseCommand<typeof GetToken> {
     const { flags } = await this.parse(GetToken)
     const promptFlags = await promptRequiredParameters(['token-id'], flags)
 
-    const schema = z.string().max(INPUT_LIMIT).uuid()
+    const schema = z.string().max(INPUT_LIMIT).guid('Invalid uuid')
     const tokenId = schema.parse(promptFlags['token-id'])
 
     ux.action.start('Fetching Personal Access Token details')
