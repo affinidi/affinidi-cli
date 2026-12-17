@@ -11,8 +11,6 @@ export const NoResponseFromServer =
 
 // eslint-disable-next-line  @typescript-eslint/no-explicit-any
 const getCommonAPIErrorMessage = (response: any): string => {
-  // A network failure (DNS, refused connection, timeout, TLS) leaves no response to inspect.
-  if (!response) return NoResponseFromServer
   switch (response.status) {
     case StatusCodes.FORBIDDEN:
     case StatusCodes.UNAUTHORIZED:
