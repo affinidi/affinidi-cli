@@ -53,6 +53,46 @@ describe('configureAppEnvironment', () => {
     expect(await permissions(join(dir, '.env'))).to.equal(ENV_FILE_MODE.toString(8))
   })
 
+  const refusal = async (login: typeof LOGIN, token?: typeof TOKEN) => {
+    let error: Error | undefined
+    await configureAppEnvironment(dir, login, token).catch((thrown) => {
+      error = thrown
+    })
+    return error
+  }
+
+  it('refuses a value with a double quote, which could end the entry, without showing it', async () => {
+    const clientSecret = 'abc"\nINJECTED="1'
+
+    const error = await refusal({ ...LOGIN, clientSecret })
+
+    expect(error?.message).to.contain('PROVIDER_CLIENT_SECRET')
+    expect(error?.message).not.to.contain('abc')
+    expect(error?.message).not.to.contain('INJECTED')
+  })
+
+  it('refuses a line break outside the private key', async () => {
+    const error = await refusal({ ...LOGIN, issuer: 'https://issuer.test\nINJECTED="1"' })
+
+    expect(error?.message).to.contain('PROVIDER_ISSUER')
+  })
+
+  it('leaves an existing .env unchanged when a value is refused', async () => {
+    await writeFile(join(dir, '.env'), 'OLD=1')
+
+    await refusal({ ...LOGIN, clientSecret: 'a"b' })
+
+    expect(await readFile(join(dir, '.env'), 'utf-8')).to.equal('OLD=1')
+  })
+
+  it('writes a private key that spans several lines', async () => {
+    const privateKey = '-----BEGIN PRIVATE KEY-----\nline-1\nline-2\n-----END PRIVATE KEY-----\n'
+
+    await configureAppEnvironment(dir, LOGIN, { ...TOKEN, privateKey })
+
+    expect(await readFile(join(dir, '.env'), 'utf-8')).to.contain(`PRIVATE_KEY="${privateKey}"`)
+  })
+
   it('writes a secret containing replacement patterns literally', async () => {
     const clientSecret = "a$&b$'c$`d$1e"
 
