@@ -66,10 +66,10 @@ const occupy = (host: string, port: number) =>
 
 const close = (server: net.Server) => new Promise<void>((resolve) => server.close(() => resolve()))
 
-const callback = (host: string, port: number, query: string) =>
+const callback = (host: string, port: number, query: string, headers: Record<string, string> = {}) =>
   new Promise<number>((resolve, reject) => {
     http
-      .get({ host, port, path: `/callback${query}` }, (res) => {
+      .get({ host, port, path: `/callback${query}`, headers }, (res) => {
         res.resume()
         res.on('end', () => resolve(res.statusCode ?? 0))
       })
@@ -355,6 +355,23 @@ describe('BFFAuthProvider', () => {
       })
     expect(rejected).to.equal(true)
     expect(await portClosed()).to.equal(true)
+  })
+
+  // A request a web page sends through DNS rebinding reaches 127.0.0.1 but names the page's host.
+  it('refuses a callback addressed to another host name, and still completes the login', async () => {
+    nock(config.bffHost)
+      .get('/api/session-id')
+      .query({ state: 'state-1' })
+      .reply(200, { sessionId: await encryptedNewSession() })
+
+    const { login } = await startLogin()
+    const rebound = await callback('127.0.0.1', port, '?state=error&type=access_denied', {
+      host: `attacker.test:${port}`,
+    })
+
+    expect(rebound).to.equal(403)
+    expect(await callback('127.0.0.1', port, '', { host: `localhost:${port}` })).to.equal(200)
+    expect(await login).to.equal(NEW_SESSION)
   })
 
   it('ignores a second callback while the first one is completing the login', async () => {

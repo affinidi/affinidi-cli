@@ -68,6 +68,17 @@ export class BFFAuthProvider implements AuthProvider {
         },
       }),
     )
+    // A web page can reach a loopback server through DNS rebinding, but its requests then carry the page's own
+    // host name. Only requests addressed to the loopback callback are served; others never reach the callback.
+    const callbackHosts = new Set([`127.0.0.1:${port}`, `[::1]:${port}`, `localhost:${port}`])
+    app.use((req, res, next) => {
+      if (callbackHosts.has((req.headers.host ?? '').toLowerCase())) {
+        next()
+        return
+      }
+
+      res.status(403).end()
+    })
 
     // A server error is handled from the moment each server listens, so it never becomes an uncaught exception.
     // Until the login is waiting for its callback, the error is kept and reported once it is.
