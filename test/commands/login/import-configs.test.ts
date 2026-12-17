@@ -6,20 +6,36 @@ import { expect } from 'chai'
 import nock from 'nock'
 import { config } from '../../../src/services/env-config.js'
 
+// Every field the backend's import route keeps.
 const configuration = {
   name: 'imported',
-  description: 'kept',
   redirectUris: ['http://localhost:8080/callback'],
-  postLogoutRedirectUris: ['http://localhost:8080/logout'],
-  vpDefinition: '{}',
-  idTokenMapping: [{ sourceField: 'a', idTokenClaim: 'b', inputDescriptorId: 'c' }],
-  failOnMappingConflict: true,
+  presentationDefinition: { id: 'pd-1', input_descriptors: [{ id: 'email_vc' }] },
+  idTokenMapping: [{ sourceField: '$.credentialSubject.email', idTokenClaim: 'email' }],
+  claimFormat: 'array',
+  clientMetadata: { name: 'App', origin: 'https://app.test', logo: 'https://app.test/logo.png' },
+  tokenEndpointAuthMethod: 'client_secret_post',
+}
+
+// Fields the route drops, in the shapes an export or a hand-edited file may hold them.
+const ignored = {
+  description: null,
   scope: 'openid',
+  postLogoutRedirectUris: ['myapp://logout'],
+  vpDefinition: '{}',
+  failOnMappingConflict: true,
+  configurationId: 'config-1',
 }
 
 describe('login import-configs', () => {
   let dir: string
   let sent: { data: { configurations: Record<string, unknown>[] } }[]
+
+  const importFile = async (data: unknown) => {
+    const path = join(dir, 'configs.json')
+    await writeFile(path, JSON.stringify({ data }))
+    return runCommand(['login import-configs', `--path=${path}`, '--no-input'])
+  }
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'affinidi-import-'))
@@ -34,40 +50,29 @@ describe('login import-configs', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  it('sends the validated configurations, without fields outside the schema', async () => {
-    const path = join(dir, 'configs.json')
-    const fileData = {
-      unexpectedTopLevel: true,
-      configurations: [{ ...configuration, unexpectedField: 'dropped' }],
-    }
-    await writeFile(path, JSON.stringify({ data: fileData }))
-
-    const { error } = await runCommand(['login import-configs', `--path=${path}`, '--no-input'])
+  it('sends every field the import route keeps, unchanged', async () => {
+    const { error } = await importFile({ configurations: [configuration] })
 
     expect(error).to.equal(undefined)
-    expect(sent).to.have.length(1)
     expect(sent[0].data).to.deep.equal({ configurations: [configuration] })
   })
 
-  it('accepts null in optional fields, as before they were validated', async () => {
-    const path = join(dir, 'configs.json')
-    const withNulls = { ...configuration, description: null, scope: null, postLogoutRedirectUris: null }
-    await writeFile(path, JSON.stringify({ data: { configurations: [withNulls] } }))
+  it('drops the fields the import route ignores instead of refusing the file', async () => {
+    const withExtras = {
+      ...configuration,
+      ...ignored,
+      idTokenMapping: [{ ...configuration.idTokenMapping[0], inputDescriptorId: 'email_vc' }],
+      clientMetadata: { ...configuration.clientMetadata, domainVerified: true },
+    }
 
-    const { error } = await runCommand(['login import-configs', `--path=${path}`, '--no-input'])
+    const { error } = await importFile({ unexpectedTopLevel: true, configurations: [withExtras] })
 
     expect(error).to.equal(undefined)
-    expect(sent[0].data.configurations[0]).to.deep.equal(withNulls)
+    expect(sent[0].data).to.deep.equal({ configurations: [configuration] })
   })
 
   it('sends nothing when a configuration is invalid', async () => {
-    const path = join(dir, 'configs.json')
-    await writeFile(
-      path,
-      JSON.stringify({ data: { configurations: [{ ...configuration, redirectUris: ['not a url'] }] } }),
-    )
-
-    const { error } = await runCommand(['login import-configs', `--path=${path}`, '--no-input'])
+    const { error } = await importFile({ configurations: [{ ...configuration, redirectUris: ['not a url'] }] })
 
     expect(error).not.to.equal(undefined)
     expect(sent).to.be.empty

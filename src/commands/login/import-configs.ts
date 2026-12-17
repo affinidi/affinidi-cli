@@ -41,20 +41,16 @@ export class ImportLoginConfigs extends BaseCommand<typeof ImportLoginConfigs> {
     const rawData = await readFile(path, 'utf8')
     const rawDataJson = JSON.parse(rawData)
 
-    // Mirrors the login configuration input of the API. Fields outside it are dropped before sending.
-    // The fields added with it also accept null, as the file passed them through unchecked before.
+    // The fields the backend's import route keeps; it drops every other one. Only these are checked and sent,
+    // so a field the route would ignore cannot cause a file to be refused.
     const configSchema = z.object({
       name: z.string().min(1).max(INPUT_LIMIT),
-      description: z.string().max(INPUT_LIMIT).nullish(),
       redirectUris: z.string().max(INPUT_LIMIT).url().array(),
-      postLogoutRedirectUris: z.string().max(INPUT_LIMIT).url().array().nullish(),
-      vpDefinition: z.string().nullish(),
       presentationDefinition: z.object({}).passthrough().optional(),
       idTokenMapping: z
         .object({
           sourceField: z.string(),
           idTokenClaim: z.string(),
-          inputDescriptorId: z.string().nullish(),
         })
         .array()
         .optional(),
@@ -66,8 +62,6 @@ export class ImportLoginConfigs extends BaseCommand<typeof ImportLoginConfigs> {
           logo: z.string().max(INPUT_LIMIT),
         })
         .optional(),
-      failOnMappingConflict: z.boolean().nullish(),
-      scope: z.string().max(INPUT_LIMIT).nullish(),
       tokenEndpointAuthMethod: z.nativeEnum(TokenEndpointAuthMethod).optional(),
     })
 
