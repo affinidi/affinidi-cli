@@ -1,28 +1,95 @@
 import { runCommand } from '@oclif/test'
 import { expect } from 'chai'
 import nock from 'nock'
+import { ServiceResourceIds } from '../../../src/common/constants.js'
 import { NoResponseFromServer } from '../../../src/services/affinidi/errors.js'
 import { config } from '../../../src/services/env-config.js'
 
 const VP_ADAPTER_URL = `${config.bffHost}/vpa`
+const CONFIGURATIONS = '/v1/login/configurations'
 
-// Commands built on the TDK clients get errors from a separate copy of axios; they must be handled the same way.
+const listConfigs = () => runCommand(['login list-configs'])
+const createConfig = () =>
+  runCommand(['login create-config', '--name=probe', '--redirect-uris=http://localhost:3000/cb', '--no-input'])
+
+// Commands built on the TDK clients get errors from a separate copy of axios, and errors the TDK does not
+// retry arrive wrapped in its own SdkError. Both must get the same messages as the CLI's own client.
 describe('errors from commands built on the TDK clients', () => {
   afterEach(() => nock.cleanAll())
 
-  it('reports a network failure with the clear message', async () => {
-    nock(VP_ADAPTER_URL).get('/v1/login/configurations').times(10).replyWithError({ code: 'ECONNREFUSED' })
+  describe('without a response', () => {
+    it('reports a refused connection on a GET, which the TDK retries', async () => {
+      nock(VP_ADAPTER_URL).get(CONFIGURATIONS).times(10).replyWithError({ code: 'ECONNREFUSED' })
 
-    const { error } = await runCommand(['login list-configs'])
+      const { error } = await listConfigs()
 
-    expect(error?.message).to.contain(NoResponseFromServer)
+      expect(error?.message).to.contain(`${NoResponseFromServer} (ECONNREFUSED)`)
+    })
+
+    it('reports a DNS failure on a POST, which the TDK does not retry', async () => {
+      nock(VP_ADAPTER_URL).post(CONFIGURATIONS).replyWithError({ code: 'ENOTFOUND' })
+
+      const { error } = await createConfig()
+
+      expect(error?.message).to.contain(NoResponseFromServer)
+    })
+
+    it('reports a timeout on a GET', async () => {
+      nock(VP_ADAPTER_URL).get(CONFIGURATIONS).times(10).replyWithError({ code: 'ECONNABORTED' })
+
+      const { error } = await listConfigs()
+
+      expect(error?.message).to.contain(NoResponseFromServer)
+    })
   })
 
-  it('reports a server error with the common message', async () => {
-    nock(VP_ADAPTER_URL).get('/v1/login/configurations').times(10).reply(500, {})
+  describe('with an error response', () => {
+    it('reports a server error on a GET', async () => {
+      nock(VP_ADAPTER_URL).get(CONFIGURATIONS).times(10).reply(500, {})
 
-    const { error } = await runCommand(['login list-configs'])
+      const { error } = await listConfigs()
 
-    expect(error?.message).to.contain('Unexpected error occurred')
+      expect(error?.message).to.contain('Unexpected error occurred')
+    })
+
+    it('reports a server error on a POST', async () => {
+      nock(VP_ADAPTER_URL).post(CONFIGURATIONS).reply(500, {})
+
+      const { error } = await createConfig()
+
+      expect(error?.message).to.contain('Unexpected error occurred')
+    })
+
+    it('tells the user to log in again on a 401', async () => {
+      nock(VP_ADAPTER_URL).get(CONFIGURATIONS).reply(401, {})
+
+      const { error } = await listConfigs()
+
+      expect(error?.message).to.contain('You are not authorized to perform this action')
+    })
+
+    it('reports an expired session', async () => {
+      nock(VP_ADAPTER_URL)
+        .get(CONFIGURATIONS)
+        .reply(401, { name: 'InvalidJwtTokenError', details: [{ issue: 'jwt-expired' }] })
+
+      const { error } = await listConfigs()
+
+      expect(error?.message).to.contain('Your session has expired')
+    })
+
+    it("names the project's limit when it is reached", async () => {
+      nock(VP_ADAPTER_URL).post(CONFIGURATIONS).reply(400, { name: 'ResourceLimitExceededError' })
+      nock(config.bffHost).get('/api/project').reply(200, { id: 'project-1' })
+      nock(config.bffHost)
+        .get('/api/stats/project-1')
+        .reply(200, {
+          projects: [{ limits: [{ resourceId: ServiceResourceIds.VPA_CONFIGURATIONS, initialValue: 11 }] }],
+        })
+
+      const { error } = await createConfig()
+
+      expect(error?.message).to.contain('You can create a maximum of 11 Login configurations')
+    })
   })
 })

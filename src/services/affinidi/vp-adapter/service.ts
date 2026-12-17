@@ -14,11 +14,10 @@ import {
   AddUserToGroupInput,
 } from '@affinidi-tdk/login-configuration-client'
 
-import { AxiosError } from 'axios'
 import { ServiceResourceIds } from '../../../common/constants.js'
 import { config } from '../../env-config.js'
 import { getBFFHeaders, bffService } from '../bff-service.js'
-import { handleServiceError } from '../errors.js'
+import { handleServiceError, handleServiceResponse, serviceErrorResponse } from '../errors.js'
 
 const headers = await getBFFHeaders()
 const baseOptions = { headers }
@@ -57,11 +56,11 @@ class VPAdapterService {
       const response = await this.configurationApiClient.createLoginConfigurations(createLoginConfigInput)
       return response.data
     } catch (error) {
-      if (error instanceof AxiosError && error.response?.data?.name === 'ResourceLimitExceededError') {
-        const configurationsLimit = await bffService.getActiveProjectLimits(ServiceResourceIds.VPA_CONFIGURATIONS)
-
-        error.response.data.limit = configurationsLimit
-        handleServiceError(error, vpaErrorMessageHandler)
+      const response = serviceErrorResponse(error)
+      // The message names the project's limit, which the error does not carry.
+      if (response.data?.name === 'ResourceLimitExceededError') {
+        const limit = await bffService.getActiveProjectLimits(ServiceResourceIds.VPA_CONFIGURATIONS)
+        handleServiceResponse({ ...response, data: { ...response.data, limit } }, vpaErrorMessageHandler)
       }
 
       handleServiceError(error, vpaErrorMessageHandler)

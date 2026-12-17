@@ -64,27 +64,64 @@ const getCommonAPIErrorMessage = (response: any): string => {
   }
 }
 
+type ServiceErrorBody = {
+  name?: string
+  message?: string
+  details?: { issue: string }[]
+  traceId?: string
+  debugId?: string
+  errorCodeStr?: string
+  [field: string]: unknown
+}
+type ServiceResponse = { status: number; data?: ServiceErrorBody }
+type TdkSdkError = Error & { httpStatusCode?: number; details?: { issue: string }[]; traceId?: string }
+
+// The TDK clients wrap every error they do not retry in their own SdkError, which keeps the HTTP status and
+// fields of the response body, but not the axios error. A missing status means no response was received.
+const isTdkSdkError = (error: unknown): error is TdkSdkError => error instanceof Error && 'httpStatusCode' in error
+
+/**
+ * Returns the response a service error carries, so every client gets the same messages. Throws the network
+ * message when no response was received, and rethrows anything that is not a service error.
+ */
+export function serviceErrorResponse(error: unknown): ServiceResponse {
+  // The TDK clients load the CommonJS build of axios, so `instanceof AxiosError` misses their errors.
+  if (axios.isAxiosError(error)) {
+    // A network failure (DNS, refused connection, timeout, TLS) has no response. The code tells them apart.
+    if (!error.response) {
+      throw new CLIError(error.code ? `${NoResponseFromServer} (${error.code})` : NoResponseFromServer)
+    }
+
+    return error.response
+  }
+
+  if (isTdkSdkError(error)) {
+    if (!error.httpStatusCode) throw new CLIError(NoResponseFromServer)
+    const { name, message, details, traceId } = error
+    return { status: error.httpStatusCode, data: { name, message, details, traceId } }
+  }
+
+  throw error
+}
+
 export function handleServiceError(error: any, serviceErrorMessageHandler?: (response: any) => string | null): never {
   if (error?.message === 'Session expired') {
     throw new Error(AuthTokenExpired)
   }
 
-  // The TDK clients load the CommonJS build of axios, so `instanceof AxiosError` misses their errors.
-  if (!axios.isAxiosError(error)) {
-    throw error
-  }
+  handleServiceResponse(serviceErrorResponse(error), serviceErrorMessageHandler)
+}
 
-  // A network failure (DNS, refused connection, timeout, TLS) has no response. The code tells them apart.
-  if (!error.response) {
-    throw new CLIError(error.code ? `${NoResponseFromServer} (${error.code})` : NoResponseFromServer)
-  }
-
+// Turns the response of a failed service call into the message the user sees.
+export function handleServiceResponse(
+  response: ServiceResponse,
+  serviceErrorMessageHandler?: (response: ServiceResponse) => string | null,
+): never {
   // A server error says nothing about the session, so the stored session is kept.
-  if (error?.response?.data) {
-    const { name, details, message, errorCodeStr } = error.response.data
+  if (response.data) {
+    const { name, details, message, errorCodeStr } = response.data
 
-    const isJwtExpired =
-      name && name === 'InvalidJwtTokenError' && details?.some((err: any) => err.issue === 'jwt-expired')
+    const isJwtExpired = name && name === 'InvalidJwtTokenError' && details?.some((err) => err.issue === 'jwt-expired')
 
     if (isJwtExpired) {
       throw new Error(AuthTokenExpired)
@@ -97,7 +134,7 @@ export function handleServiceError(error: any, serviceErrorMessageHandler?: (res
 
   throw new CLIError(
     serviceErrorMessageHandler
-      ? serviceErrorMessageHandler(error.response) ?? getCommonAPIErrorMessage(error.response)
-      : getCommonAPIErrorMessage(error.response),
+      ? serviceErrorMessageHandler(response) ?? getCommonAPIErrorMessage(response)
+      : getCommonAPIErrorMessage(response),
   )
 }
