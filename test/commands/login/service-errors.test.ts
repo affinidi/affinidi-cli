@@ -78,6 +78,31 @@ describe('errors from commands built on the TDK clients', () => {
       expect(error?.message).to.contain('Your session has expired')
     })
 
+    // The body the backend's minimum CLI version check sends.
+    const versionCheckBody = {
+      httpCode: 400,
+      errorCode: 1,
+      errorCodeStr: 'CLIVersionInvalid',
+      message:
+        'Your Affinidi CLI version does not meet requirements (minimum required version is 9.9.9). Please upgrade.',
+    }
+
+    it('shows the upgrade message from the minimum CLI version check', async () => {
+      nock(VP_ADAPTER_URL).get(CONFIGURATIONS).reply(400, versionCheckBody)
+
+      const { error } = await listConfigs()
+
+      expect(error?.message).to.contain('Please upgrade')
+    })
+
+    it("shows the upgrade message through the CLI's own client too", async () => {
+      nock(config.bffHost).get('/api/whoami').reply(400, versionCheckBody)
+
+      const { error } = await runCommand(['whoami'])
+
+      expect(error?.message).to.contain('Please upgrade')
+    })
+
     it("names the project's limit when it is reached", async () => {
       nock(VP_ADAPTER_URL).post(CONFIGURATIONS).reply(400, { name: 'ResourceLimitExceededError' })
       nock(config.bffHost).get('/api/project').reply(200, { id: 'project-1' })

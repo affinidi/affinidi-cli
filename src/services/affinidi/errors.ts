@@ -71,11 +71,13 @@ type ServiceErrorBody = {
   errorCodeStr?: string
   [field: string]: unknown
 }
-type ServiceResponse = { status: number; data?: ServiceErrorBody }
+// `fromTdk` marks a response rebuilt from the TDK's SdkError, which keeps only some fields (see below).
+type ServiceResponse = { status: number; data?: ServiceErrorBody; fromTdk?: boolean }
 type TdkSdkError = Error & { httpStatusCode?: number; details?: { issue: string }[]; traceId?: string }
 
-// The TDK clients wrap every error they do not retry in their own SdkError, which keeps the HTTP status and
-// fields of the response body, but not the axios error. A missing status means no response was received.
+// The TDK clients wrap every error they do not retry in their own SdkError. It keeps the HTTP status and the
+// name, message, details and traceId of the response body, but drops errorCodeStr and debugId. A missing
+// status means no response was received.
 const isTdkSdkError = (error: unknown): error is TdkSdkError => error instanceof Error && 'httpStatusCode' in error
 
 /**
@@ -96,7 +98,7 @@ export function serviceErrorResponse(error: unknown): ServiceResponse {
   if (isTdkSdkError(error)) {
     if (!error.httpStatusCode) throw new CLIError(NoResponseFromServer)
     const { name, message, details, traceId } = error
-    return { status: error.httpStatusCode, data: { name, message, details, traceId } }
+    return { status: error.httpStatusCode, data: { name, message, details, traceId }, fromTdk: true }
   }
 
   throw error
@@ -125,7 +127,10 @@ export function handleServiceResponse(
       throw new Error(AuthTokenExpired)
     }
 
-    if (errorCodeStr === 'CLIVersionInvalid' && message) {
+    // The backend's own errors carry errorCodeStr and no name, for example its minimum CLI version check. The
+    // TDK drops errorCodeStr, so a TDK 400 without a name shows the backend's message, as before.
+    const isTdkBackendError = response.fromTdk && response.status === StatusCodes.BAD_REQUEST && !name
+    if ((errorCodeStr === 'CLIVersionInvalid' || isTdkBackendError) && message) {
       throw new CLIError(message)
     }
   }
