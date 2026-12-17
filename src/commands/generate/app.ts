@@ -22,7 +22,7 @@ import { addPrincipal, createToken, generateKeyPair, updatePolicies } from '../.
 import { bffService } from '../../services/affinidi/bff-service.js'
 import { vpAdapterService } from '../../services/affinidi/vp-adapter/service.js'
 import { createAuth0Resources } from '../../services/generator/auth0.js'
-import { configureAppEnvironment } from '../../services/generator/env-configurer.js'
+import { assertEnvValuesWritable, configureAppEnvironment } from '../../services/generator/env-configurer.js'
 
 const APPS_INFORMATION_GITHUB_LOCATION = 'samples/apps.json'
 const APPS_GITHUB_LOCATION = 'affinidi/reference-app-affinidi-vault/samples'
@@ -232,11 +232,17 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
             INPUT_LIMIT,
           )
 
+          // Values the user typed are checked before anything is created with them, so a value .env cannot hold
+          // does not leave an Auth0 application or a token behind. With Auth0 the Affinidi values go to the Auth0
+          // connection instead of .env, so only the tenant URL is checked.
+          if (provider !== RefAppProvider.AUTH0) assertEnvValuesWritable({ clientId, clientSecret, issuer })
+
           if (provider === RefAppProvider.AUTH0) {
             const domain = validateInputLength(
               await GenerateApp.io.input({ message: 'What is your Auth0 tenant URL?' }),
               INPUT_LIMIT,
             )
+            assertEnvValuesWritable({ issuer: domain })
             const accessToken = validateInputLength(
               await GenerateApp.io.password({ message: 'What is your Auth0 access token?' }),
               TOKEN_LIMIT,
@@ -294,8 +300,17 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
                 `Personal Access Token ${token.id}`,
                 `affinidi token delete-token -i ${token.id}`,
               )
-              await addPrincipal(token.id)
-              await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
+              try {
+                await addPrincipal(token.id)
+                await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
+              } catch (error) {
+                throw new CLIError(
+                  `Personal Access Token ${token.id} was created and its private key saved to the app's .env file, ` +
+                    `but its permissions on the active project could not be set: ${(error as Error).message}\n` +
+                    `Delete it with \`affinidi token delete-token -i ${token.id}\` and run this command again.`,
+                )
+              }
+
               ux.action.stop('Created successfully!')
               this.logJson({ projectId: tokenParams.projectId, tokenId: tokenParams.tokenId })
               this.warn(

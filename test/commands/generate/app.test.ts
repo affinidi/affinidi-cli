@@ -50,16 +50,19 @@ const APPS = {
 const IAM_URL = `${config.bffHost}/iam`
 const VPA_URL = `${config.bffHost}/vpa`
 
-type Answers = { confirms: boolean[]; auth0Domain?: string }
+type Answers = { confirms: boolean[]; auth0Domain?: string; useExistingConfig?: boolean; typedClientSecret?: string }
 
 // Scripted answers for the prompts, and a clone that writes the sample's .env.example like the real one.
-const scriptIo = ({ confirms, auth0Domain }: Answers, cloned: string[]): typeof GenerateApp.io =>
+const scriptIo = (answers: Answers, cloned: string[]): typeof GenerateApp.io =>
   ({
-    confirm: async () => confirms.shift() ?? false,
-    select: async ({ choices }: { choices: { value: unknown }[] }) => choices[0].value,
+    confirm: async () => answers.confirms.shift() ?? false,
+    // The first login configuration choice is "Create new login config"; the second an existing one.
+    select: async ({ choices }: { choices: { value: unknown }[] }) =>
+      answers.useExistingConfig && choices.length > 1 ? choices[1].value : choices[0].value,
     input: async ({ message, default: suggested }: { message: string; default?: string }) =>
-      message.includes('Auth0 tenant URL') ? auth0Domain : suggested,
-    password: async () => 'AUTH0-ACCESS-TOKEN',
+      message.includes('Auth0 tenant URL') ? answers.auth0Domain : suggested,
+    password: async ({ message }: { message: string }) =>
+      message.includes('client secret') ? answers.typedClientSecret : 'AUTH0-ACCESS-TOKEN',
     clone: async (source: string, destination: string) => {
       cloned.push(source)
       await mkdir(destination, { recursive: true })
@@ -150,14 +153,59 @@ describe('generate app', () => {
     expect((await readEnv()).PROVIDER_CLIENT_SECRET).to.equal(CLIENT_SECRET)
   })
 
+  it('refuses a typed client secret that .env cannot hold before creating a token', async () => {
+    nock('https://api.github.com')
+      .get('/repos/affinidi/reference-app-affinidi-vault/contents/samples/apps.json')
+      .reply(200, { content: Buffer.from(JSON.stringify(APPS)).toString('base64') })
+    nock(VPA_URL)
+      .get('/v1/login/configurations')
+      .reply(200, {
+        configurations: [
+          {
+            configurationId: 'config-2',
+            name: 'Existing',
+            auth: { clientId: 'client-2', issuer: 'https://issuer.test' },
+          },
+        ],
+      })
+    const tokenCall = nock(IAM_URL).post('/v1/tokens').reply(200, { id: 'token-1' })
+
+    const { error } = await generate('affinidi', {
+      confirms: [true, true],
+      useExistingConfig: true,
+      typedClientSecret: 'typed"secret',
+    })
+
+    expect(error?.message).to.contain('PROVIDER_CLIENT_SECRET')
+    expect(error?.message).not.to.contain('typed')
+    expect(tokenCall.isDone()).to.equal(false)
+  })
+
+  it('names the token and how to remove it when its permissions cannot be set', async () => {
+    mockAppsAndLoginConfig()
+    nock(config.bffHost).get('/api/project').reply(200, { id: 'project-1', name: 'Test Project' })
+    nock(IAM_URL).post('/v1/tokens').reply(200, { id: 'token-1', name: 'sample-app-token' })
+    nock(IAM_URL).patch('/v1/tokens/token-1').reply(200, { id: 'token-1', name: 'sample-app-token' })
+    nock(IAM_URL).post('/v1/projects/principals').reply(500, {})
+
+    const { error } = await generate('affinidi', { confirms: [true, true] })
+
+    expect(error?.message).to.contain('Personal Access Token token-1 was created')
+    expect(error?.message).to.contain('`affinidi token delete-token -i token-1`')
+    expect((await readEnv()).PRIVATE_KEY).to.contain('-----BEGIN PRIVATE KEY-----')
+  })
+
   describe('with the Auth0 sample', () => {
     let auth0: http.Server
     let auth0Domain: string
     let connectionRequests: Record<string, unknown>[]
+    let auth0Requests: number
 
     beforeEach(async () => {
       connectionRequests = []
+      auth0Requests = 0
       auth0 = http.createServer((req, res) => {
+        auth0Requests++
         let body = ''
         req.on('data', (chunk) => {
           body += chunk
@@ -181,6 +229,15 @@ describe('generate app', () => {
     })
 
     afterEach(() => new Promise<void>((resolve) => auth0.close(() => resolve())))
+
+    it('refuses an Auth0 tenant URL that .env cannot hold before contacting Auth0', async () => {
+      mockAppsAndLoginConfig()
+
+      const { error } = await generate('auth0', { confirms: [true, false], auth0Domain: `${auth0Domain}"x` })
+
+      expect(error?.message).to.contain('PROVIDER_ISSUER')
+      expect(auth0Requests).to.equal(0)
+    })
 
     it('writes the Auth0 client credentials to .env and keeps both secrets off the terminal', async () => {
       mockAppsAndLoginConfig()

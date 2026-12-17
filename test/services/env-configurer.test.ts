@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises'
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { expect } from 'chai'
@@ -49,7 +49,8 @@ describe('configureAppEnvironment', () => {
 
     expect(await permissions(join(dir, '.env'))).to.equal(ENV_FILE_MODE.toString(8))
   })
-  ;(isWindows ? it.skip : it)('restricts an existing .env before writing secrets into it', async () => {
+  // The mode is set on the open file before the secrets are written; this checks the result.
+  ;(isWindows ? it.skip : it)('restricts an existing .env', async () => {
     await writeFile(join(dir, '.env'), 'OLD=1', { mode: 0o644 })
 
     await configureAppEnvironment(dir, LOGIN, TOKEN)
@@ -65,20 +66,47 @@ describe('configureAppEnvironment', () => {
     return error
   }
 
+  // Each value breaks one rule only, so each test fails if its own rule is removed.
   it('refuses a value with a double quote, which could end the entry, without showing it', async () => {
-    const clientSecret = 'abc"\nINJECTED="1'
-
-    const error = await refusal({ ...LOGIN, clientSecret })
+    const error = await refusal({ ...LOGIN, clientSecret: 'abc"def' })
 
     expect(error?.message).to.contain('PROVIDER_CLIENT_SECRET')
     expect(error?.message).not.to.contain('abc')
-    expect(error?.message).not.to.contain('INJECTED')
   })
 
   it('refuses a line break outside the private key', async () => {
-    const error = await refusal({ ...LOGIN, issuer: 'https://issuer.test\nINJECTED="1"' })
+    const error = await refusal({ ...LOGIN, issuer: 'https://issuer.test\nINJECTED=1' })
 
     expect(error?.message).to.contain('PROVIDER_ISSUER')
+  })
+
+  it('refuses a carriage return outside the private key', async () => {
+    const error = await refusal({ ...LOGIN, clientId: 'client-1\rINJECTED=1' })
+
+    expect(error?.message).to.contain('PROVIDER_CLIENT_ID')
+  })
+
+  // Windows has no O_NOFOLLOW, and creating a symbolic link there needs extra rights.
+  ;(isWindows ? it.skip : it)('refuses to write through a symbolic link at .env', async () => {
+    const target = join(dir, 'elsewhere')
+    await writeFile(target, 'UNTOUCHED=1')
+    await symlink(target, join(dir, '.env'))
+
+    const error = await refusal(LOGIN)
+
+    expect(error?.message).to.contain('is a symbolic link')
+    expect(await readFile(target, 'utf-8')).to.equal('UNTOUCHED=1')
+  })
+
+  it('keeps the placeholder of a value that is missing', async () => {
+    const { issuer, ...withoutIssuer } = LOGIN
+
+    await configureAppEnvironment(dir, withoutIssuer as typeof LOGIN)
+
+    const env = await readFile(join(dir, '.env'), 'utf-8')
+    expect(issuer).to.be.a('string')
+    expect(env).to.contain('PROVIDER_ISSUER=""')
+    expect(env).to.contain('PROVIDER_CLIENT_SECRET="secret-1"')
   })
 
   it('leaves an existing .env unchanged when a value is refused', async () => {
