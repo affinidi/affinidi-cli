@@ -65,7 +65,6 @@
     "http-status-codes": "^2.3.0",
     "jose": "^5.6.3",
     "open": "^10.1.0",
-    "tcp-port-used": "^1.0.2",
     "uuid": "^11.1.1",
     "zod": "^4.6.7",
     "zod-validation-error": "^5.0.1"
@@ -79,7 +78,6 @@
     "@types/express": "^4.17.21",
     "@types/mocha": "10.0.7",
     "@types/node": "^22.20.5",
-    "@types/tcp-port-used": "^1.0.4",
     "@typescript-eslint/eslint-plugin": "^5.62.0",
     "@typescript-eslint/parser": "^5.59.9",
     "chai": "4.4.1",
