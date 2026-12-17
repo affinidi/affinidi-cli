@@ -29,7 +29,18 @@ describe('whoami', () => {
       expect(stdout + stderr).not.to.contain(secret)
     }
 
-    expect(stdout).to.contain('Use --json to include them')
+    expect(stderr).to.contain('Use --json to include them')
+  })
+
+  it('keeps the terminal output valid JSON', async () => {
+    const { stdout } = await runCommand(['whoami'])
+
+    expect(JSON.parse(stdout)).to.deep.equal({
+      sub: whoami.sub,
+      did: whoami.did,
+      projectContext: whoami.projectContext,
+      projectList: whoami.projectList,
+    })
   })
 
   it('returns every field with --json, for scripts', async () => {

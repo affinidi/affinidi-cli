@@ -16,11 +16,11 @@ export class WhoAmI extends BaseCommand<typeof WhoAmI> {
     const data = await bffService.whoami()
     ux.action.stop('Retrieved successfully!')
     if (!this.jsonEnabled()) {
-      const shown = Object.fromEntries(
-        Object.entries(data ?? {}).filter(([field]) => !HIDDEN_CREDENTIAL_FIELDS.includes(field)),
-      )
-      this.logJson(shown)
-      this.log(`\n${HIDDEN_CREDENTIAL_FIELDS.join(', ')} are not shown. Use --json to include them.`)
+      const entries = Object.entries(data ?? {})
+      const hidden = entries.filter(([field]) => HIDDEN_CREDENTIAL_FIELDS.includes(field)).map(([field]) => field)
+      this.logJson(Object.fromEntries(entries.filter(([field]) => !hidden.includes(field))))
+      // On stderr, so the output stays valid JSON for tools such as jq.
+      if (hidden.length > 0) this.logToStderr(`${hidden.join(', ')} not shown. Use --json to include them.`)
     }
 
     return data
