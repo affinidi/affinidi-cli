@@ -5,6 +5,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A new release waits a week before it is proposed, so a bad one has time to be pulled first.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: ci
     groups:
