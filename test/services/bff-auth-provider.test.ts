@@ -1,8 +1,9 @@
 // The provider and bff-service import each other; loading bff-service first matches how the CLI loads them.
-import '../../src/services/affinidi/bff-service.js'
+import { bffService } from '../../src/services/affinidi/bff-service.js' // eslint-disable-line import/order
 import http from 'http'
 import net, { AddressInfo } from 'net'
 import os from 'os'
+import { inspect } from 'util'
 import { expect } from 'chai'
 import { CompactEncrypt, generateKeyPair, KeyLike } from 'jose'
 import nock from 'nock'
@@ -119,9 +120,10 @@ const failFirstServerWhileBindingSecond = () => {
   }
 }
 
+// Records what the console logger would print: objects are shown the way console.log shows them.
 const recordingLogger = (lines: string[]): LoggerAdapter => {
-  const record = (message: string) => {
-    lines.push(String(message))
+  const record = (message: unknown) => {
+    lines.push(typeof message === 'string' ? message : inspect(message, { depth: 5 }))
   }
 
   return {
@@ -164,18 +166,28 @@ describe('BFFAuthProvider', () => {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
 
+    if (openedUrls.length === 0) throw new Error('the login did not get as far as opening the browser')
     return { login }
+  }
+
+  // The port is free once nothing accepts a connection on it. Closing takes a moment, so it is polled briefly.
+  const portClosed = async () => {
+    for (let i = 0; i < 40; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await canConnect('127.0.0.1', port))) return true
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+
+    return false
   }
 
   before(async () => {
     keys = await generateKeyPair('RS256')
-    nock.disableNetConnect()
-    nock.enableNetConnect((host) => host.startsWith('127.0.0.1') || host.startsWith('::1') || host.startsWith('[::1]'))
   })
 
   after(() => {
     config.redirectPort = defaultRedirectPort
-    nock.enableNetConnect()
   })
 
   beforeEach(async () => {
@@ -196,9 +208,11 @@ describe('BFFAuthProvider', () => {
       .reply(200, { authUrl: 'https://login.test/auth?state=state-1' })
   })
 
-  afterEach(() => {
+  // Every test must leave the callback port free; a server left open would otherwise keep mocha from exiting.
+  afterEach(async () => {
     for (const name of stubbed) delete (credentialsVault as Partial<typeof credentialsVault>)[name]
     nock.cleanAll()
+    expect(await portClosed(), 'the callback port is still open').to.equal(true)
   })
 
   const encryptedNewSession = async () => {
@@ -309,9 +323,8 @@ describe('BFFAuthProvider', () => {
       restore()
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(error?.message).to.equal('accept failed')
-    expect(await canConnect('127.0.0.1', port)).to.equal(false)
+    expect(await portClosed()).to.equal(true)
   })
 
   it('times out and releases the port when no callback arrives', async () => {
@@ -323,10 +336,8 @@ describe('BFFAuthProvider', () => {
       await login.catch((thrown) => {
         error = thrown
       })
-      await new Promise((resolve) => setTimeout(resolve, 50))
-
       expect(error?.message).to.contain('Authentication timeout')
-      expect(await canConnect('127.0.0.1', port)).to.equal(false)
+      expect(await portClosed()).to.equal(true)
     } finally {
       config.redirectTimeoutMs = defaultTimeout
     }
@@ -342,42 +353,62 @@ describe('BFFAuthProvider', () => {
       .catch(() => {
         rejected = true
       })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-
     expect(rejected).to.equal(true)
-    expect(await canConnect('127.0.0.1', port)).to.equal(false)
+    expect(await portClosed()).to.equal(true)
   })
 
   it('ignores a second callback while the first one is completing the login', async () => {
+    // The session request is held until the second callback has been answered, so the order is certain.
+    const sessionId = await encryptedNewSession()
+    let sessionRequested!: () => void
+    const requested = new Promise<void>((resolve) => {
+      sessionRequested = resolve
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
     nock(config.bffHost)
       .get('/api/session-id')
       .query({ state: 'state-1' })
-      .delay(300)
-      .reply(200, { sessionId: await encryptedNewSession() })
+      .reply((_uri, _body, reply) => {
+        sessionRequested()
+        void released.then(() => reply(null, [200, { sessionId }]))
+      })
 
     const { login } = await startLogin()
     const first = callback('127.0.0.1', port, '')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await requested
     const second = await callback('127.0.0.1', port, '?state=error&type=access_denied&description=request_declined')
+    release()
 
     expect(second).to.equal(409)
     expect(await first).to.equal(200)
     expect(await login).to.equal(NEW_SESSION)
   })
 
-  // A regression guard: the failure reaches the provider as a CLIError without request headers today, and the
-  // provider now logs only the message, so a future error object carrying headers cannot print the cookie either.
+  // An HTTP error object carries its request headers, the session cookie among them. Only its message is logged.
   it('logs no session cookie when collecting the session fails', async () => {
-    nock(config.bffHost).get('/api/session-id').query(true).reply(500, {})
+    const originalGetSessionId = bffService.getSessionId
+    bffService.getSessionId = async () => {
+      throw Object.assign(new Error('Request failed with status code 500'), {
+        config: { headers: { Cookie: `${config.bffCookieName}=${OLD_SESSION}` } },
+      })
+    }
 
-    const { login } = await startLogin()
-    await callback('127.0.0.1', port, '')
+    try {
+      const { login } = await startLogin()
+      await callback('127.0.0.1', port, '')
 
-    let rejected = false
-    await login.catch(() => {
-      rejected = true
-    })
-    expect(rejected).to.equal(true)
-    expect(logLines.join('\n')).not.to.contain(OLD_SESSION)
+      let rejected = false
+      await login.catch(() => {
+        rejected = true
+      })
+      expect(rejected).to.equal(true)
+      expect(logLines.join('\n')).to.contain('Request failed with status code 500')
+      expect(logLines.join('\n')).not.to.contain(OLD_SESSION)
+    } finally {
+      bffService.getSessionId = originalGetSessionId
+    }
   })
 })

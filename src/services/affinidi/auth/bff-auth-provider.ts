@@ -153,8 +153,9 @@ export class BFFAuthProvider implements AuthProvider {
   }
 
   /**
-   * Starts the callback server on every loopback address. Fails with a clear message when the port is
-   * taken on any of them, so a local process holding the port cannot receive the login callback.
+   * Starts the callback server on every loopback address. Fails with a clear message when the port is taken on
+   * either loopback address. On macOS a process listening on every interface does not stop these binds, but
+   * loopback connections then reach the CLI's more specific listener, so that process cannot receive the callback.
    */
   private async startCallbackServers(
     app: express.Express,
