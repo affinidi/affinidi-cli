@@ -1,13 +1,13 @@
 `affinidi whoami`
 =================
 
-Returns user's subject, projects, and token details from the current session.
+Returns user's subject and projects from the current session, and its tokens with --json.
 
 * [`affinidi whoami`](#affinidi-whoami)
 
 ## `affinidi whoami`
 
-Returns user's subject, projects, and token details from the current session.
+Returns user's subject and projects from the current session, and its tokens with --json.
 
 ```
 USAGE
@@ -19,7 +19,7 @@ GLOBAL FLAGS
   --no-input  Disables all the interactive prompts
 
 DESCRIPTION
-  Returns user's subject, projects, and token details from the current session.
+  Returns user's subject and projects from the current session, and its tokens with --json.
 
   The session ID, access token and project-scoped token are returned only with --json.
 

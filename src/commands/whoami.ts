@@ -7,7 +7,7 @@ import { bffService } from '../services/affinidi/bff-service.js'
 export const HIDDEN_CREDENTIAL_FIELDS = ['sessionId', 'accessToken', 'projectScopedToken']
 
 export class WhoAmI extends BaseCommand<typeof WhoAmI> {
-  static summary = "Returns user's subject, projects, and token details from the current session."
+  static summary = "Returns user's subject and projects from the current session, and its tokens with --json."
   static description = 'The session ID, access token and project-scoped token are returned only with --json.'
   static examples = ['<%= config.bin %> <%= command.id %>', '<%= config.bin %> <%= command.id %> --json']
 
