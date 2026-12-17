@@ -27,23 +27,30 @@ class FakeKeychainEntry {
 
 const keyring = createRequire(import.meta.url)('@napi-rs/keyring')
 
-// A guard: anything that still holds the real class fails the run instead of reading the keychain. The vault
-// falls back to its file on keychain errors, so calls are counted and reported after all tests.
+// A guard: anything that still reaches the real binding fails the run instead of reading the keychain. The
+// vault falls back to its file on keychain errors, so calls are counted and reported after all tests. Both
+// entry classes and both credential lookups are covered.
 let realKeychainCalls = 0
-for (const method of ['getPassword', 'setPassword', 'deletePassword']) {
-  keyring.Entry.prototype[method] = () => {
-    realKeychainCalls++
-    throw new Error('a test reached the real keychain')
+const reachedRealKeychain = () => {
+  realKeychainCalls++
+  throw new Error('a test reached the real keychain')
+}
+
+for (const entryClass of [keyring.Entry, keyring.AsyncEntry]) {
+  for (const method of Object.getOwnPropertyNames(entryClass.prototype)) {
+    if (method !== 'constructor') entryClass.prototype[method] = reachedRealKeychain
   }
 }
 
+keyring.findCredentials = reachedRealKeychain
+keyring.findCredentialsAsync = reachedRealKeychain
 keyring.Entry = FakeKeychainEntry
 
 // Local servers that tests start themselves. `localhost` stays blocked: it is the backend host in tests.
 const isLoopback = (host: string) => /^(127\.0\.0\.1|\[?::1\]?)(:\d+)?$/.test(host)
 
-// Applied before every test in every file. Tests never reach a real server; only nock interceptors and local
-// servers answer.
+// Applied before every test in every file. HTTP requests reach only nock interceptors and local servers. nock
+// does not intercept fetch, so code using fetch must be pointed at a local server; see generate app's tests.
 export const mochaHooks = {
   afterAll() {
     if (realKeychainCalls > 0) throw new Error(`Tests reached the real keychain ${realKeychainCalls} time(s)`)
