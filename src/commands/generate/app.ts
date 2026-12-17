@@ -237,9 +237,9 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
               selectedConfig.auth.issuer,
               connectionName,
               {
-                callbackUrl: GenerateApp.apps.appName.redirectUris.callbackUrl,
-                logOutUrl: GenerateApp.apps.appName.redirectUris.logOutUrl!,
-                webOriginUrl: GenerateApp.apps.appName.redirectUris.webOriginUrl!,
+                callbackUrl: GenerateApp.apps[appName].redirectUris.callbackUrl,
+                logOutUrl: GenerateApp.apps[appName].redirectUris.logOutUrl!,
+                webOriginUrl: GenerateApp.apps[appName].redirectUris.webOriginUrl!,
               },
             )
             clientId = auth0ClientId
