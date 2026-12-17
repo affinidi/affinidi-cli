@@ -2,6 +2,10 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { expect } from 'chai'
+import { parse } from 'dotenv'
+import { v4 as uuidv4 } from 'uuid'
+import { SupportedAlgorithms } from '../../src/common/constants.js'
+import { generateKeyPair } from '../../src/helpers/token.js'
 import { configureAppEnvironment, ENV_FILE_MODE } from '../../src/services/generator/env-configurer.js'
 
 const EXAMPLE = [
@@ -83,6 +87,17 @@ describe('configureAppEnvironment', () => {
     await refusal({ ...LOGIN, clientSecret: 'a"b' })
 
     expect(await readFile(join(dir, '.env'), 'utf-8')).to.equal('OLD=1')
+  })
+
+  // The key generate app creates, read back the way the sample apps load .env (dotenv).
+  it('round-trips a real generated private key through .env', async () => {
+    const privateKey = generateKeyPair(uuidv4(), SupportedAlgorithms.RS256).privateKey as string
+
+    await configureAppEnvironment(dir, LOGIN, { ...TOKEN, privateKey })
+
+    const env = parse(await readFile(join(dir, '.env'), 'utf-8'))
+    expect(env.PRIVATE_KEY).to.equal(privateKey)
+    expect(env.PROVIDER_CLIENT_SECRET).to.equal(LOGIN.clientSecret)
   })
 
   it('writes a private key that spans several lines', async () => {

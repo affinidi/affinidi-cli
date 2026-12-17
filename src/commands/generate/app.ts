@@ -27,7 +27,18 @@ import { configureAppEnvironment } from '../../services/generator/env-configurer
 const APPS_INFORMATION_GITHUB_LOCATION = 'samples/apps.json'
 const APPS_GITHUB_LOCATION = 'affinidi/reference-app-affinidi-vault/samples'
 
+type GenerateAppIo = {
+  confirm: typeof confirm
+  input: typeof input
+  password: typeof password
+  select: typeof select
+  clone: typeof cloneWithDegit
+}
+
 export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
+  // The prompts and the sample code clone, the parts that need a terminal or git. Replaceable in tests.
+  static io: GenerateAppIo = { confirm, input, password, select, clone: cloneWithDegit }
+
   static apps: AppsInformation
   static providers: string[] = []
   static frameworks: Map<string, string[]>
@@ -84,7 +95,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
       }
       const provider =
         flags.provider ??
-        (await select({
+        (await GenerateApp.io.select({
           message: 'Select the provider for the sample app',
           choices: GenerateApp.providers.map((value) => ({
             name: value,
@@ -100,7 +111,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
       }
       const framework =
         flags.framework ??
-        (await select({
+        (await GenerateApp.io.select({
           message: 'Select the framework for the sample app',
           choices: frameworks.map((value) => ({
             name: value,
@@ -109,7 +120,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
         }))
       const library =
         flags.library ??
-        (await select({
+        (await GenerateApp.io.select({
           message: 'Select the library for the sample app',
           choices: GenerateApp.libraries.get(`${provider}-${framework}`)!.map((value) => ({
             name: value,
@@ -133,13 +144,13 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
 
       ux.action.start('Generating sample app')
 
-      await cloneWithDegit(`${APPS_GITHUB_LOCATION}/${appName}`, validatedFlags.path, flags.force)
+      await GenerateApp.io.clone(`${APPS_GITHUB_LOCATION}/${appName}`, validatedFlags.path, flags.force)
       // await cloneWithDegit(`${APPS_GITHUB_LOCATION}/${appName}#token-metadata`, validatedFlags.path, flags.force)
 
       ux.action.stop('Generated successfully!')
 
       if (!flags['no-input']) {
-        const configureLogin = await confirm({
+        const configureLogin = await GenerateApp.io.confirm({
           message: 'Automatically configure Affinidi Login?',
         })
         if (configureLogin) {
@@ -160,14 +171,14 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
             },
             name: 'Create new login config',
           })
-          const selectedConfig = await select({
+          const selectedConfig = await GenerateApp.io.select({
             message: 'Select a login configuration to use in your sample app',
             choices,
           })
           // Create a new login config
           if (selectedConfig.id === 'new-config') {
             const newConfigName = validateInputLength(
-              await input({
+              await GenerateApp.io.input({
                 message: `Enter a name for the login config`,
                 default: `sample-login-config-${Math.random().toString(36).slice(2, 7)}`,
               }),
@@ -214,7 +225,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
           let connectionName: string | undefined
 
           clientSecret ??= validateInputLength(
-            await password({
+            await GenerateApp.io.password({
               message: "What is the login configuration's client secret?",
               mask: true,
             }),
@@ -222,9 +233,12 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
           )
 
           if (provider === RefAppProvider.AUTH0) {
-            const domain = validateInputLength(await input({ message: 'What is your Auth0 tenant URL?' }), INPUT_LIMIT)
+            const domain = validateInputLength(
+              await GenerateApp.io.input({ message: 'What is your Auth0 tenant URL?' }),
+              INPUT_LIMIT,
+            )
             const accessToken = validateInputLength(
-              await password({ message: 'What is your Auth0 access token?' }),
+              await GenerateApp.io.password({ message: 'What is your Auth0 access token?' }),
               TOKEN_LIMIT,
             )
             ux.action.start('Creating Auth0 resources')
@@ -251,7 +265,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
           const tokenMetadata = getAppMetadataToken(GenerateApp.apps, appName)
           let tokenParams
           if (tokenMetadata) {
-            const configureToken = await confirm({
+            const configureToken = await GenerateApp.io.confirm({
               message:
                 'Configure Personal Access Token to enable features like credential issuance and Affinidi Iota Framework?',
             })
