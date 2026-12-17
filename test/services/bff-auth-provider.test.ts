@@ -87,6 +87,38 @@ const nonLoopbackIPv4 = () =>
     .flat()
     .find((address) => address && address.family === 'IPv4' && !address.internal)?.address
 
+// Makes listening on `host` fail with `code`, as the operating system would. Returns a function that undoes it.
+const failListenOn = (host: string, code: string) => {
+  const original = http.Server.prototype.listen
+  http.Server.prototype.listen = function (this: http.Server, ...args: unknown[]) {
+    if (args[1] !== host) return original.apply(this, args as Parameters<typeof original>)
+    process.nextTick(() => this.emit('error', Object.assign(new Error(code), { code })))
+    return this
+  } as typeof original
+  return () => {
+    http.Server.prototype.listen = original
+  }
+}
+
+// Emits an error on the IPv4 server while the IPv6 one is still being bound.
+const failFirstServerWhileBindingSecond = () => {
+  const original = http.Server.prototype.listen
+  const listened: http.Server[] = []
+  http.Server.prototype.listen = function (this: http.Server, ...args: unknown[]) {
+    if (args[1] === '127.0.0.1') listened.push(this)
+    // Emitted asynchronously, while the IPv6 bind is in progress, as a real accept failure would be.
+    if (args[1] === '::1') {
+      const first = listened[0]
+      process.nextTick(() => first?.emit('error', new Error('accept failed')))
+    }
+
+    return original.apply(this, args as Parameters<typeof original>)
+  } as typeof original
+  return () => {
+    http.Server.prototype.listen = original
+  }
+}
+
 const recordingLogger = (lines: string[]): LoggerAdapter => {
   const record = (message: string) => {
     lines.push(String(message))
@@ -231,6 +263,74 @@ describe('BFFAuthProvider', () => {
       }
     })
   }
+
+  it('falls back to IPv4 when the host has no IPv6 loopback', async () => {
+    const restore = failListenOn('::1', 'EADDRNOTAVAIL')
+    try {
+      const { login } = await startLogin()
+
+      expect(openedUrls).to.have.length(1)
+      expect(await canConnect('127.0.0.1', port)).to.equal(true)
+
+      await callback('127.0.0.1', port, '?state=error&type=access_denied&description=request_declined')
+      await login.catch(() => undefined)
+    } finally {
+      restore()
+    }
+  })
+
+  it('explains a port the CLI is not allowed to use, before asking for a login URL', async () => {
+    const restore = failListenOn('127.0.0.1', 'EACCES')
+    try {
+      let error: Error | undefined
+      await provider()
+        .authenticate(keys)
+        .catch((thrown) => {
+          error = thrown
+        })
+
+      expect(error?.message).to.contain(`not allowed to listen on port [${port}]`)
+      expect(authUrlRequests).to.equal(0)
+    } finally {
+      restore()
+    }
+  })
+
+  it('reports a listener error raised while the second address is being bound', async () => {
+    const restore = failFirstServerWhileBindingSecond()
+    let error: Error | undefined
+    try {
+      await provider()
+        .authenticate(keys)
+        .catch((thrown) => {
+          error = thrown
+        })
+    } finally {
+      restore()
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(error?.message).to.equal('accept failed')
+    expect(await canConnect('127.0.0.1', port)).to.equal(false)
+  })
+
+  it('times out and releases the port when no callback arrives', async () => {
+    const defaultTimeout = config.redirectTimeoutMs
+    config.redirectTimeoutMs = 200
+    try {
+      let error: Error | undefined
+      const { login } = await startLogin()
+      await login.catch((thrown) => {
+        error = thrown
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      expect(error?.message).to.contain('Authentication timeout')
+      expect(await canConnect('127.0.0.1', port)).to.equal(false)
+    } finally {
+      config.redirectTimeoutMs = defaultTimeout
+    }
+  })
 
   it('releases the port when the login URL request fails', async () => {
     nock.cleanAll()

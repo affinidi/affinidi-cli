@@ -69,18 +69,16 @@ export class BFFAuthProvider implements AuthProvider {
       }),
     )
 
-    // Listening first reserves the port, so no other process can take it between a check and the login.
-    const servers = await this.startCallbackServers(app, port)
-    const shutDown = () => servers.forEach((server) => this.shutDownServer(server))
-
-    // A server error is handled from the moment the servers listen, so it never becomes an uncaught exception.
+    // A server error is handled from the moment each server listens, so it never becomes an uncaught exception.
     // Until the login is waiting for its callback, the error is kept and reported once it is.
     let serverError: Error | undefined
     let onServerError = (error: Error) => {
       serverError ??= error
     }
 
-    for (const server of servers) server.on('error', (error) => onServerError(error))
+    // Listening first reserves the port, so no other process can take it between a check and the login.
+    const servers = await this.startCallbackServers(app, port, (error) => onServerError(error))
+    const shutDown = () => servers.forEach((server) => this.shutDownServer(server))
 
     let login: { authUrl: URL; state: string }
     try {
@@ -158,7 +156,11 @@ export class BFFAuthProvider implements AuthProvider {
    * Starts the callback server on every loopback address. Fails with a clear message when the port is
    * taken on any of them, so a local process holding the port cannot receive the login callback.
    */
-  private async startCallbackServers(app: express.Express, port: number): Promise<http.Server[]> {
+  private async startCallbackServers(
+    app: express.Express,
+    port: number,
+    onError: (error: Error) => void,
+  ): Promise<http.Server[]> {
     const servers: http.Server[] = []
     try {
       for (const host of CALLBACK_HOSTS) {
@@ -166,6 +168,7 @@ export class BFFAuthProvider implements AuthProvider {
         try {
           // eslint-disable-next-line no-await-in-loop
           await listen(server, port, host)
+          server.on('error', onError)
           servers.push(server)
           this.logger.debug(`Callback server listening on ${host}:${port}`)
         } catch (error) {
