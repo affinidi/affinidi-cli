@@ -1,15 +1,18 @@
 import { CLIError } from '@oclif/core/errors'
-import { AxiosError } from 'axios'
+import axios from 'axios'
 import chalk from 'chalk'
 import { StatusCodes } from 'http-status-codes'
-import { credentialsVault } from '../credentials-vault.js'
 
 export const AuthTokenExpired = "Your session has expired. Please, run command 'affinidi start' and try again."
 export const InvalidOrMissingAuthToken =
   "Your session token is invalid or missing. Please, run command 'affinidi start' and try again."
+export const NoResponseFromServer =
+  'Could not reach the Affinidi service. Please, check your network connection and try again.'
 
 // eslint-disable-next-line  @typescript-eslint/no-explicit-any
 const getCommonAPIErrorMessage = (response: any): string => {
+  // A network failure (DNS, refused connection, timeout, TLS) leaves no response to inspect.
+  if (!response) return NoResponseFromServer
   switch (response.status) {
     case StatusCodes.FORBIDDEN:
     case StatusCodes.UNAUTHORIZED:
@@ -26,7 +29,7 @@ const getCommonAPIErrorMessage = (response: any): string => {
           let message = 'Invalid input parameters'
           message +=
             '\nPlease, check the validity of entered values. Use flag --help to get details about input parameters.'
-          const issues = response.data.details
+          const issues = response.data?.details
           if (issues && issues.length) {
             message += `\nIssues found:`
             issues.forEach((issue: { issue: string }) => {
@@ -50,7 +53,7 @@ const getCommonAPIErrorMessage = (response: any): string => {
     default:
       return `Unexpected error occurred\n
         ${
-          response.data.debugId || response.data.traceId
+          response.data?.debugId || response.data?.traceId
             ? `\nDetails: ${JSON.stringify({
                 debugId: response.data.debugId,
                 traceId: response.data.traceId,
@@ -66,18 +69,17 @@ export function handleServiceError(error: any, serviceErrorMessageHandler?: (res
     throw new Error(AuthTokenExpired)
   }
 
-  const isAxiosError = error instanceof AxiosError
-
-  if (!isAxiosError) {
+  // The TDK clients load the CommonJS build of axios, so `instanceof AxiosError` misses their errors.
+  if (!axios.isAxiosError(error)) {
     throw error
   }
 
-  const isServerError = isAxiosError && error.response && error.response.status >= 500
-
-  if (isServerError) {
-    void credentialsVault.clear()
+  // A network failure (DNS, refused connection, timeout, TLS) has no response. The code tells them apart.
+  if (!error.response) {
+    throw new CLIError(error.code ? `${NoResponseFromServer} (${error.code})` : NoResponseFromServer)
   }
 
+  // A server error says nothing about the session, so the stored session is kept.
   if (error?.response?.data) {
     const { name, details, message, errorCodeStr } = error.response.data
 

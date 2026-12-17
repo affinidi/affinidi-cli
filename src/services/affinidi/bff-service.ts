@@ -2,6 +2,7 @@ import { createRequire } from 'module'
 import { CreateProjectInput, ProjectDto, UpdateProjectInput } from '@affinidi-tdk/iam-client'
 import { CLIError } from '@oclif/core/errors'
 import axios, { AxiosError, RawAxiosRequestHeaders } from 'axios'
+import { StatusCodes } from 'http-status-codes'
 import { KeyLike, generateKeyPair } from 'jose'
 import { BFFAuthProvider } from './auth/bff-auth-provider.js'
 import { AuthProvider } from './auth/types.js'
@@ -47,14 +48,30 @@ export class BFFService {
     return this.authProvider.authenticate({ privateKey, publicKey, provider })
   }
 
+  // The local session is removed even when the server call fails, so logging out never leaves it behind.
+  // The failure is still reported, because the session may remain valid on the server.
   public async logout(): Promise<void> {
     const headers = await getBFFHeaders()
     try {
       await instance.post('/api/auth/logout', {}, { headers })
-      await credentialsVault.clear()
     } catch (error) {
-      handleServiceError(error)
+      await credentialsVault.clear()
+      // The server no longer accepts the session (expired or revoked), so the logout is complete.
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined
+      if (status === StatusCodes.UNAUTHORIZED || status === StatusCodes.FORBIDDEN) return
+
+      try {
+        handleServiceError(error)
+      } catch (serviceError) {
+        throw new CLIError(
+          // The service also fails like this for a session it no longer knows, so it may already have ended.
+          'You are logged out on this machine, but the Affinidi service did not confirm that the session ended. ' +
+            'If it was still active, it expires on its own.\n' +
+            (serviceError as Error).message,
+        )
+      }
     }
+    await credentialsVault.clear()
   }
 
   public async whoami(): Promise<any> {

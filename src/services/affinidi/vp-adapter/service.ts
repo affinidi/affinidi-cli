@@ -25,7 +25,7 @@ const baseOptions = { headers }
 const basePath = `${config.bffHost}/vpa`
 
 const vpaErrorMessageHandler = (response: any): string | null => {
-  switch (response.data.name) {
+  switch (response?.data?.name) {
     case 'ClientMetadataNotFoundError':
       return response.data.message
     case 'ResourceCreationError':
