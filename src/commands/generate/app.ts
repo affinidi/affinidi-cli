@@ -184,22 +184,26 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
             // The client secret goes to the app's .env file, not to the terminal. It is saved straight away, so a
             // failure in a later step cannot lose it.
             const { clientId: newClientId, clientSecret: newClientSecret, issuer: newIssuer } = createConfigOutput.auth
-            if (newClientSecret && newIssuer) {
-              await configureAppEnvironment(validatedFlags.path, {
-                clientId: newClientId,
-                clientSecret: newClientSecret,
-                issuer: newIssuer,
-              })
-            }
-
             this.logJson({ loginConfig: { clientId: newClientId, issuer: newIssuer } })
-            this.warn(
-              this.chalk.yellowBright.bold(
-                provider === RefAppProvider.AUTH0
-                  ? "\nThe clientSecret is saved in the app's .env file until your Auth0 connection is set up with it. The .env file then gets the Auth0 client credentials instead. Keep the file private. You will not be able to view the secret again.\n"
-                  : "\nThe clientSecret is saved in the app's .env file. Keep that file private. You will not be able to view the secret again.\n",
-              ),
-            )
+            if (newClientSecret && newIssuer) {
+              await this.saveSecrets(
+                () =>
+                  configureAppEnvironment(validatedFlags.path, {
+                    clientId: newClientId,
+                    clientSecret: newClientSecret,
+                    issuer: newIssuer,
+                  }),
+                `Login configuration ${createConfigOutput.configurationId}`,
+                `affinidi login delete-config -i ${createConfigOutput.configurationId}`,
+              )
+              this.warn(
+                this.chalk.yellowBright.bold(
+                  provider === RefAppProvider.AUTH0
+                    ? "\nThe clientSecret is saved in the app's .env file until your Auth0 connection is set up with it. The .env file then gets the Auth0 client credentials instead. Keep the file private. You will not be able to view the secret again.\n"
+                    : "\nThe clientSecret is saved in the app's .env file. Keep that file private. You will not be able to view the secret again.\n",
+                ),
+              )
+            }
             selectedConfig.id = createConfigOutput.configurationId
             selectedConfig.auth = createConfigOutput.auth
           }
@@ -207,7 +211,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
           let clientId = selectedConfig.auth.clientId
           let clientSecret = selectedConfig.auth.clientSecret
           let issuer = selectedConfig.auth.issuer
-          let connectionName
+          let connectionName: string | undefined
 
           clientSecret ??= validateInputLength(
             await password({
@@ -265,10 +269,16 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
               }
               // The private key goes to the app's .env file, not to the terminal. It is saved before the permission
               // steps, so a failure there cannot lose it.
-              await configureAppEnvironment(
-                validatedFlags.path,
-                { clientId, clientSecret, issuer, connectionName },
-                tokenParams,
+              const savedTokenParams = tokenParams
+              await this.saveSecrets(
+                () =>
+                  configureAppEnvironment(
+                    validatedFlags.path,
+                    { clientId, clientSecret, issuer, connectionName },
+                    savedTokenParams,
+                  ),
+                `Personal Access Token ${token.id}`,
+                `affinidi token delete-token -i ${token.id}`,
               )
               await addPrincipal(token.id)
               await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
@@ -297,6 +307,20 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
     } catch (err: any) {
       if (!err?.oclif) throw new CLIError('Unexpected error while generating sample app')
       else throw new CLIError(err)
+    }
+  }
+
+  // Saves secrets that cannot be shown again. If that fails, the error names what was created and how to remove it,
+  // so the user can start over instead of being left with a credential nobody can see.
+  private async saveSecrets(save: () => Promise<void>, created: string, removeCommand: string): Promise<void> {
+    try {
+      await save()
+    } catch (error) {
+      throw new CLIError(
+        `${created} was created, but its secret could not be saved to the app's .env file: ${
+          (error as Error).message
+        }\n` + `The secret cannot be shown again. Remove it with \`${removeCommand}\` and run this command again.`,
+      )
     }
   }
 }
