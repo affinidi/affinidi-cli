@@ -146,7 +146,10 @@ describe('login: token management commands', function () {
       const { stdout, stderr } = await createWithGeneratedKey([])
 
       expect(stdout).to.contain('BEGIN PRIVATE KEY')
-      expect(stderr).to.contain('The privateKey is not encrypted because no passphrase was given')
+      // Warnings are wrapped and prefixed with › by oclif, so whitespace is normalised before matching.
+      const warning = stderr.replaceAll(/\s*›\s*/g, ' ').replaceAll(/\s+/g, ' ')
+      expect(warning).to.contain('The privateKey is not encrypted because no passphrase was given')
+      expect(warning).to.contain(`affinidi token delete-token -i ${data.tokenId}`)
     })
   })
 

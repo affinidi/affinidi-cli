@@ -147,7 +147,7 @@ export class CreateToken extends BaseCommand<typeof CreateToken> {
         if (!validatedFlags.passphrase) {
           this.warn(
             this.chalk.yellowBright.bold(
-              'The privateKey is not encrypted because no passphrase was given. Anyone who can read it can use this token. Use --passphrase to encrypt it.\n',
+              `The privateKey is not encrypted because no passphrase was given. Anyone who can read it can use this token. To replace it with an encrypted key, delete this token with \`affinidi token delete-token -i ${token.id}\` and create a new one with --passphrase.\n`,
             ),
           )
         }
