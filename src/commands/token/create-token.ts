@@ -135,17 +135,22 @@ export class CreateToken extends BaseCommand<typeof CreateToken> {
         tokenId: token.id,
         ...(validatedFlags['key-id'] && { keyId: validatedFlags['key-id'] }),
         ...(validatedFlags['with-permissions'] && { projectId }),
-        ...(validatedFlags['auto-generate-key'] && {
-          privateKey: keypair?.privateKey as string,
-          ...(validatedFlags.passphrase && { passphrase: validatedFlags.passphrase }),
-        }),
+        // The passphrase is not printed: the user typed it, and printing puts it in terminal history and logs.
+        ...(validatedFlags['auto-generate-key'] && { privateKey: keypair?.privateKey as string }),
       })
       if (validatedFlags['auto-generate-key']) {
         this.warn(
           this.chalk.yellowBright.bold(
-            '\nPlease save the privateKey and passphrase (if provided) somewhere safe. You will not be able to view them again.\n',
+            '\nPlease save the privateKey and passphrase (if provided) somewhere safe. You will not be able to view the privateKey again.\n',
           ),
         )
+        if (!validatedFlags.passphrase) {
+          this.warn(
+            this.chalk.yellowBright.bold(
+              'The privateKey is not encrypted because no passphrase was given. Anyone who can read it can use this token. Use --passphrase to encrypt it.\n',
+            ),
+          )
+        }
       }
     }
     return token

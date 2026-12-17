@@ -181,10 +181,23 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
             }
             const createConfigOutput = await vpAdapterService.createLoginConfig(createLoginConfigInput)
             ux.action.stop('Created successfully!')
-            this.logJson({ loginConfig: createConfigOutput.auth })
+            // The client secret goes to the app's .env file, not to the terminal. It is saved straight away, so a
+            // failure in a later step cannot lose it.
+            const { clientId: newClientId, clientSecret: newClientSecret, issuer: newIssuer } = createConfigOutput.auth
+            if (newClientSecret && newIssuer) {
+              await configureAppEnvironment(validatedFlags.path, {
+                clientId: newClientId,
+                clientSecret: newClientSecret,
+                issuer: newIssuer,
+              })
+            }
+
+            this.logJson({ loginConfig: { clientId: newClientId, issuer: newIssuer } })
             this.warn(
               this.chalk.yellowBright.bold(
-                "\nPlease save the clientSecret somewhere safe. It will be added to the app env's file. You will not be able to view it again.\n",
+                provider === RefAppProvider.AUTH0
+                  ? "\nThe clientSecret is saved in the app's .env file until your Auth0 connection is set up with it. The .env file then gets the Auth0 client credentials instead. Keep the file private. You will not be able to view the secret again.\n"
+                  : "\nThe clientSecret is saved in the app's .env file. Keep that file private. You will not be able to view the secret again.\n",
               ),
             )
             selectedConfig.id = createConfigOutput.configurationId
@@ -243,21 +256,27 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
               const keypair = generateKeyPair(uuidv4(), SupportedAlgorithms.RS256)
               const jwks = keypair.jwks as JsonWebKeySetDto
               const tokenName = `sample-app-token-${Math.random().toString(36).slice(2, 7)}`
+              const { id: projectId } = await bffService.getActiveProject()
               const token = await createToken(tokenName, SupportedAlgorithms.RS256, jwks)
-              const promises = [addPrincipal(token.id), bffService.getActiveProject()]
-              const [, activeProject] = await Promise.all(promises)
-              const projectId = activeProject!.id
-              await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
               tokenParams = {
                 projectId,
                 tokenId: token.id,
                 privateKey: keypair.privateKey as string,
               }
+              // The private key goes to the app's .env file, not to the terminal. It is saved before the permission
+              // steps, so a failure there cannot lose it.
+              await configureAppEnvironment(
+                validatedFlags.path,
+                { clientId, clientSecret, issuer, connectionName },
+                tokenParams,
+              )
+              await addPrincipal(token.id)
+              await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
               ux.action.stop('Created successfully!')
-              this.logJson(tokenParams)
+              this.logJson({ projectId: tokenParams.projectId, tokenId: tokenParams.tokenId })
               this.warn(
                 this.chalk.yellowBright.bold(
-                  "\nPlease save the privateKey somewhere safe. It will be added to the app env's file. You will not be able to view it again.\n",
+                  "\nThe privateKey is saved in the app's .env file. Keep that file private. You will not be able to view the key again.\n",
                 ),
               )
             }

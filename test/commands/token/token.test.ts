@@ -112,6 +112,44 @@ describe('login: token management commands', function () {
     })
   })
 
+  describe('token:create-token auto-generate-key output', () => {
+    const replyWithToken = () =>
+      nock(IAM_URL)
+        .post('/v1/tokens')
+        .reply(200, { id: data.tokenId, name: data.newTokenName, authenticationMethod: {} })
+
+    const createWithGeneratedKey = (extraFlags: string[]) =>
+      runCommand([
+        'token:create-token',
+        `--name=${data.newTokenName}`,
+        `--key-id=${data.keyId}`,
+        '--auto-generate-key',
+        '--no-input',
+        ...extraFlags,
+      ])
+
+    afterEach(() => nock.cleanAll())
+
+    it('prints the private key but not the passphrase', async () => {
+      replyWithToken()
+
+      const { stdout, stderr } = await createWithGeneratedKey([`--passphrase=${data.passphrase}`])
+
+      expect(stdout).to.contain('ENCRYPTED PRIVATE KEY')
+      expect(stdout + stderr).not.to.contain(data.passphrase)
+      expect(stderr).not.to.contain('is not encrypted')
+    })
+
+    it('warns that the private key is not encrypted when no passphrase is given', async () => {
+      replyWithToken()
+
+      const { stdout, stderr } = await createWithGeneratedKey([])
+
+      expect(stdout).to.contain('BEGIN PRIVATE KEY')
+      expect(stderr).to.contain('The privateKey is not encrypted because no passphrase was given')
+    })
+  })
+
   describe('token:get-token', () => {
     it('outputs the token info based on id', async () => {
       nock(IAM_URL)
