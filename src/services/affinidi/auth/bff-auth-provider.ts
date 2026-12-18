@@ -4,7 +4,6 @@ import express from 'express'
 import helmet from 'helmet'
 import { KeyLike } from 'jose'
 import open from 'open'
-import { check } from 'tcp-port-used'
 import { authErrorMessage } from './auth-error-message.js'
 import { authResultPage } from './auth-result-page.js'
 import { AuthProvider, AuthProviderConfig } from './types.js'
@@ -14,11 +13,43 @@ import { config } from '../../env-config.js'
 import { bffService } from '../bff-service.js'
 import { LoggerAdapter } from '../logger/logger-adapter.js'
 
+// The callback is reachable only from this machine. Both loopback addresses are bound, so the login
+// works whether the browser resolves `localhost` to IPv4 or IPv6.
+export const CALLBACK_HOSTS = ['127.0.0.1', '::1'] as const
+// Errors that mean the host has no IPv6 loopback; the login then works over IPv4 alone.
+const IPV6_UNAVAILABLE = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT'])
+
+const portUnavailableMessage = (port: number) =>
+  `\n💥 Port [${port}] is unavailable. Affinidi CLI is currently relying on it.\n` +
+  `Please close the process that is using port [${port}] and try again.`
+
+// No process needs to hold the port for this: on Windows, a range reserved by the system has the same effect.
+const portNotPermittedMessage = (port: number) =>
+  `\n💥 Affinidi CLI is not allowed to listen on port [${port}], which it relies on for login.\n` +
+  `On Windows the port may be in a reserved range; check with: netsh interface ipv4 show excludedportrange protocol=tcp`
+
+const listen = (server: http.Server, port: number, host: string) =>
+  new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off('listening', onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off('error', onError)
+      resolve()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(port, host)
+  })
+
 export class BFFAuthProvider implements AuthProvider {
   private readonly logger: LoggerAdapter
+  private readonly openBrowser: (url: string) => Promise<unknown>
 
-  constructor({ logger }: AuthProviderConfig) {
+  constructor({ logger, openBrowser = open }: AuthProviderConfig) {
     this.logger = logger
+    this.openBrowser = openBrowser
   }
 
   public async authenticate({
@@ -26,51 +57,83 @@ export class BFFAuthProvider implements AuthProvider {
     publicKey,
     provider,
   }: Parameters<AuthProvider['authenticate']>[0]): Promise<string> {
-    const port = 64287
-    const isPortInUse = await check(config.redirectPort)
-    if (isPortInUse) {
-      throw new Error(
-        `\n💥 Port [${port}] is unavailable. Affinidi CLI is currently relying on it.\n` +
-          `Please close the process that is using port [${port}] and try again.`,
-      )
+    const port = config.redirectPort
+    const app = express()
+    app.use(
+      helmet({
+        contentSecurityPolicy: {
+          directives: {
+            scriptSrc: ["'none'"],
+          },
+        },
+      }),
+    )
+    // A web page can reach a loopback server through DNS rebinding, but its requests then carry the page's own
+    // host name. Only requests addressed to the loopback callback are served; others never reach the callback.
+    const callbackHosts = new Set([`127.0.0.1:${port}`, `[::1]:${port}`, `localhost:${port}`])
+    app.use((req, res, next) => {
+      if (callbackHosts.has((req.headers.host ?? '').toLowerCase())) {
+        next()
+        return
+      }
+
+      res.status(403).end()
+    })
+
+    // A server error is handled from the moment each server listens, so it never becomes an uncaught exception.
+    // Until the login is waiting for its callback, the error is kept and reported once it is.
+    let serverError: Error | undefined
+    let onServerError = (error: Error) => {
+      serverError ??= error
     }
 
-    const authUrl = await bffService.postAuthUrl(await JWKToPem(publicKey), provider)
-    const state = authUrl.searchParams.get('state')
-    if (!state) {
-      throw new Error('Unexpected error occurred. state parameter missing')
+    // Listening first reserves the port, so no other process can take it between a check and the login.
+    const servers = await this.startCallbackServers(app, port, (error) => onServerError(error))
+    const shutDown = () => servers.forEach((server) => this.shutDownServer(server))
+
+    let login: { authUrl: URL; state: string }
+    try {
+      login = await this.requestAuthUrl(publicKey, provider)
+    } catch (error) {
+      shutDown()
+      throw error
     }
+
+    const { authUrl, state } = login
 
     return new Promise<string>((resolve, reject) => {
-      this.logger.debug('Start express server')
-
-      const app = express()
-      app.use(
-        helmet({
-          contentSecurityPolicy: {
-            directives: {
-              scriptSrc: ["'none'"],
-            },
-          },
-        }),
-      )
-      const server = app.listen(port, () => {
-        this.logger.debug(`Express server started listening on port ${port}`)
-      })
-
       const timeout = setTimeout(() => {
-        this.shutDownServer(server)
+        shutDown()
         reject(new Error(`Authentication timeout (${config.redirectTimeoutMs / 1000}s) exceeded`))
       }, config.redirectTimeoutMs)
 
+      onServerError = (error) => {
+        clearTimeout(timeout)
+        shutDown()
+        reject(error)
+      }
+
+      if (serverError) {
+        onServerError(serverError)
+        return
+      }
+
+      // Only the first callback decides the login; a later one cannot override or abort it.
+      let callbackReceived = false
       app.get('/callback', async (req, res) => {
+        if (callbackReceived) {
+          res.status(409).end()
+          return
+        }
+
+        callbackReceived = true
         res.type('html')
         if (req.query.state === 'error') {
           this.handleError({ reject, req, res, timeout })
-          this.shutDownServer(server)
+          shutDown()
         } else {
           await this.handleSuccess({ privateKey, resolve, reject, res, timeout, state })
-          this.shutDownServer(server)
+          shutDown()
         }
       })
 
@@ -80,9 +143,65 @@ export class BFFAuthProvider implements AuthProvider {
           `\n${chalk.underline(authUrl)}\n\n`,
       )
 
-      // eslint-disable-next-line @typescript-eslint/no-floating-promises
-      open(authUrl.href)
+      this.openBrowser(authUrl.href).catch(() => {
+        // The URL is printed above, so the user can still open it by hand.
+        this.logger.debug('Could not open the browser automatically')
+      })
     })
+  }
+
+  private async requestAuthUrl(
+    publicKey: KeyLike,
+    provider?: Parameters<AuthProvider['authenticate']>[0]['provider'],
+  ): Promise<{ authUrl: URL; state: string }> {
+    const authUrl = await bffService.postAuthUrl(await JWKToPem(publicKey), provider)
+    const state = authUrl.searchParams.get('state')
+    if (!state) {
+      throw new Error('Unexpected error occurred. state parameter missing')
+    }
+
+    return { authUrl, state }
+  }
+
+  /**
+   * Starts the callback server on every loopback address. Fails with a clear message when the port is taken on
+   * either loopback address. On macOS a process listening on every interface does not stop these binds, but
+   * loopback connections then reach the CLI's more specific listener, so that process cannot receive the callback.
+   */
+  private async startCallbackServers(
+    app: express.Express,
+    port: number,
+    onError: (error: Error) => void,
+  ): Promise<http.Server[]> {
+    const servers: http.Server[] = []
+    try {
+      for (const host of CALLBACK_HOSTS) {
+        const server = http.createServer(app)
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await listen(server, port, host)
+          server.on('error', onError)
+          servers.push(server)
+          this.logger.debug(`Callback server listening on ${host}:${port}`)
+        } catch (error) {
+          if (host === '::1' && IPV6_UNAVAILABLE.has((error as NodeJS.ErrnoException).code ?? '')) {
+            this.logger.debug('IPv6 loopback is unavailable; listening on IPv4 only')
+            continue
+          }
+
+          throw error
+        }
+      }
+    } catch (error) {
+      servers.forEach((server) => server.close())
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EADDRINUSE') throw new Error(portUnavailableMessage(port))
+      if (code === 'EACCES') throw new Error(portNotPermittedMessage(port))
+
+      throw error
+    }
+
+    return servers
   }
 
   /**
@@ -105,11 +224,11 @@ export class BFFAuthProvider implements AuthProvider {
 
     clearTimeout(timeout)
     try {
-      this.logger.debug(`Getting sessionId for state: ${JSON.stringify(state)}`)
+      this.logger.debug('Getting session')
       const encryptedSessionIdBase64 = await bffService.getSessionId(state)
       const encryptedSessionId = Buffer.from(encryptedSessionIdBase64, 'base64').toString('utf-8')
       const sessionId = await decryptSessionIdWithPrivateKey(encryptedSessionId, privateKey)
-      this.logger.debug(`Received session: ${JSON.stringify(sessionId)}`)
+      this.logger.debug('Received session')
       await credentialsVault.setSessionId(sessionId)
       this.logger.debug('Session stored in vault')
       resolve(sessionId)
@@ -120,7 +239,8 @@ export class BFFAuthProvider implements AuthProvider {
         ),
       )
     } catch (error) {
-      this.logger.info(error as string)
+      // Only the message: a raw HTTP error object carries the request headers, including the session cookie.
+      this.logger.info(error instanceof Error ? error.message : 'Login failed')
       const errorMessage = authErrorMessage()
       reject(errorMessage)
       res.end(authResultPage('Login failed', errorMessage))

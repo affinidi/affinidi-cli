@@ -1,12 +1,13 @@
 import { CLIError } from '@oclif/core/errors'
-import { AxiosError } from 'axios'
+import axios from 'axios'
 import chalk from 'chalk'
 import { StatusCodes } from 'http-status-codes'
-import { credentialsVault } from '../credentials-vault.js'
 
 export const AuthTokenExpired = "Your session has expired. Please, run command 'affinidi start' and try again."
 export const InvalidOrMissingAuthToken =
   "Your session token is invalid or missing. Please, run command 'affinidi start' and try again."
+export const NoResponseFromServer =
+  'Could not reach the Affinidi service. Please, check your network connection and try again.'
 
 // eslint-disable-next-line  @typescript-eslint/no-explicit-any
 const getCommonAPIErrorMessage = (response: any): string => {
@@ -26,7 +27,7 @@ const getCommonAPIErrorMessage = (response: any): string => {
           let message = 'Invalid input parameters'
           message +=
             '\nPlease, check the validity of entered values. Use flag --help to get details about input parameters.'
-          const issues = response.data.details
+          const issues = response.data?.details
           if (issues && issues.length) {
             message += `\nIssues found:`
             issues.forEach((issue: { issue: string }) => {
@@ -50,7 +51,7 @@ const getCommonAPIErrorMessage = (response: any): string => {
     default:
       return `Unexpected error occurred\n
         ${
-          response.data.debugId || response.data.traceId
+          response.data?.debugId || response.data?.traceId
             ? `\nDetails: ${JSON.stringify({
                 debugId: response.data.debugId,
                 traceId: response.data.traceId,
@@ -61,41 +62,82 @@ const getCommonAPIErrorMessage = (response: any): string => {
   }
 }
 
+type ServiceErrorBody = {
+  name?: string
+  message?: string
+  details?: { issue: string }[]
+  traceId?: string
+  debugId?: string
+  errorCodeStr?: string
+  [field: string]: unknown
+}
+// `fromTdk` marks a response rebuilt from the TDK's SdkError, which keeps only some fields (see below).
+type ServiceResponse = { status: number; data?: ServiceErrorBody; fromTdk?: boolean }
+type TdkSdkError = Error & { httpStatusCode?: number; details?: { issue: string }[]; traceId?: string }
+
+// The TDK clients wrap every error they do not retry in their own SdkError. It keeps the HTTP status and the
+// name, message, details and traceId of the response body, but drops errorCodeStr and debugId. A missing
+// status means no response was received.
+const isTdkSdkError = (error: unknown): error is TdkSdkError => error instanceof Error && 'httpStatusCode' in error
+
+/**
+ * Returns the response a service error carries, so every client gets the same messages. Throws the network
+ * message when no response was received, and rethrows anything that is not a service error.
+ */
+export function serviceErrorResponse(error: unknown): ServiceResponse {
+  // The TDK clients load the CommonJS build of axios, so `instanceof AxiosError` misses their errors.
+  if (axios.isAxiosError(error)) {
+    // A network failure (DNS, refused connection, timeout, TLS) has no response. The code tells them apart.
+    if (!error.response) {
+      throw new CLIError(error.code ? `${NoResponseFromServer} (${error.code})` : NoResponseFromServer)
+    }
+
+    return error.response
+  }
+
+  if (isTdkSdkError(error)) {
+    if (!error.httpStatusCode) throw new CLIError(NoResponseFromServer)
+    const { name, message, details, traceId } = error
+    return { status: error.httpStatusCode, data: { name, message, details, traceId }, fromTdk: true }
+  }
+
+  throw error
+}
+
 export function handleServiceError(error: any, serviceErrorMessageHandler?: (response: any) => string | null): never {
   if (error?.message === 'Session expired') {
     throw new Error(AuthTokenExpired)
   }
 
-  const isAxiosError = error instanceof AxiosError
+  handleServiceResponse(serviceErrorResponse(error), serviceErrorMessageHandler)
+}
 
-  if (!isAxiosError) {
-    throw error
-  }
+// Turns the response of a failed service call into the message the user sees.
+export function handleServiceResponse(
+  response: ServiceResponse,
+  serviceErrorMessageHandler?: (response: ServiceResponse) => string | null,
+): never {
+  // A server error says nothing about the session, so the stored session is kept.
+  if (response.data) {
+    const { name, details, message, errorCodeStr } = response.data
 
-  const isServerError = isAxiosError && error.response && error.response.status >= 500
-
-  if (isServerError) {
-    void credentialsVault.clear()
-  }
-
-  if (error?.response?.data) {
-    const { name, details, message, errorCodeStr } = error.response.data
-
-    const isJwtExpired =
-      name && name === 'InvalidJwtTokenError' && details?.some((err: any) => err.issue === 'jwt-expired')
+    const isJwtExpired = name && name === 'InvalidJwtTokenError' && details?.some((err) => err.issue === 'jwt-expired')
 
     if (isJwtExpired) {
       throw new Error(AuthTokenExpired)
     }
 
-    if (errorCodeStr === 'CLIVersionInvalid' && message) {
+    // The backend's own errors carry errorCodeStr and no name, for example its minimum CLI version check. The
+    // TDK drops errorCodeStr, so a TDK 400 without a name shows the backend's message, as before.
+    const isTdkBackendError = response.fromTdk && response.status === StatusCodes.BAD_REQUEST && !name
+    if ((errorCodeStr === 'CLIVersionInvalid' || isTdkBackendError) && message) {
       throw new CLIError(message)
     }
   }
 
   throw new CLIError(
     serviceErrorMessageHandler
-      ? serviceErrorMessageHandler(error.response) ?? getCommonAPIErrorMessage(error.response)
-      : getCommonAPIErrorMessage(error.response),
+      ? serviceErrorMessageHandler(response) ?? getCommonAPIErrorMessage(response)
+      : getCommonAPIErrorMessage(response),
   )
 }

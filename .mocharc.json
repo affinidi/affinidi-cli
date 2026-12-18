@@ -1,5 +1,5 @@
 {
-  "require": ["test/helpers/init.js"],
+  "require": ["test/helpers/init.js", "test/helpers/hooks.ts"],
   "watch-extensions": ["ts"],
   "recursive": true,
   "reporter": "spec",

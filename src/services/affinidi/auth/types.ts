@@ -8,4 +8,6 @@ export interface AuthProvider {
 
 export type AuthProviderConfig = {
   logger: LoggerAdapter
+  // Opens the login page; replaceable so tests do not start a browser.
+  openBrowser?: (url: string) => Promise<unknown>
 }

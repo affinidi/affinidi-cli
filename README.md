@@ -270,7 +270,7 @@ When you run `affinidi stop` your session information is deleted.
 * [`affinidi stop`](docs/stop.md) - Log out from Affinidi
 * [`affinidi token`](docs/token.md) - Use these commands for Personal Access Token (PAT) management
 * [`affinidi wallet`](docs/wallet.md) - Use these commands to manage your wallets
-* [`affinidi whoami`](docs/whoami.md) - Returns user's subject, projects, and token details from the current session.
+* [`affinidi whoami`](docs/whoami.md) - Returns user's subject and projects from the current session, and its tokens with --json.
 
 <!-- commandsstop -->
 

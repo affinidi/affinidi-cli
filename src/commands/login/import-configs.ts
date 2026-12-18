@@ -41,6 +41,8 @@ export class ImportLoginConfigs extends BaseCommand<typeof ImportLoginConfigs> {
     const rawData = await readFile(path, 'utf8')
     const rawDataJson = JSON.parse(rawData)
 
+    // The fields the backend's import route keeps; it drops every other one. Only these are checked and sent,
+    // so a field the route would ignore cannot cause a file to be refused.
     const configSchema = z.object({
       name: z.string().min(1).max(INPUT_LIMIT),
       redirectUris: z.string().max(INPUT_LIMIT).url().array(),
@@ -64,10 +66,10 @@ export class ImportLoginConfigs extends BaseCommand<typeof ImportLoginConfigs> {
     })
 
     const configsSchema = z.array(configSchema)
-    configsSchema.parse(rawDataJson.data.configurations)
+    const configurations = configsSchema.parse(rawDataJson.data?.configurations)
 
     ux.action.start('Importing login configurations')
-    const importLoginConfigOutput = await bffService.importLoginConfigs(rawDataJson.data)
+    const importLoginConfigOutput = await bffService.importLoginConfigs({ configurations })
     ux.action.stop('Imported successfully!')
 
     this.warn(

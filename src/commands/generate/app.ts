@@ -22,12 +22,23 @@ import { addPrincipal, createToken, generateKeyPair, updatePolicies } from '../.
 import { bffService } from '../../services/affinidi/bff-service.js'
 import { vpAdapterService } from '../../services/affinidi/vp-adapter/service.js'
 import { createAuth0Resources } from '../../services/generator/auth0.js'
-import { configureAppEnvironment } from '../../services/generator/env-configurer.js'
+import { assertEnvValuesWritable, configureAppEnvironment } from '../../services/generator/env-configurer.js'
 
 const APPS_INFORMATION_GITHUB_LOCATION = 'samples/apps.json'
 const APPS_GITHUB_LOCATION = 'affinidi/reference-app-affinidi-vault/samples'
 
+type GenerateAppIo = {
+  confirm: typeof confirm
+  input: typeof input
+  password: typeof password
+  select: typeof select
+  clone: typeof cloneWithDegit
+}
+
 export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
+  // The prompts and the sample code clone, the parts that need a terminal or git. Replaceable in tests.
+  static io: GenerateAppIo = { confirm, input, password, select, clone: cloneWithDegit }
+
   static apps: AppsInformation
   static providers: string[] = []
   static frameworks: Map<string, string[]>
@@ -84,7 +95,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
       }
       const provider =
         flags.provider ??
-        (await select({
+        (await GenerateApp.io.select({
           message: 'Select the provider for the sample app',
           choices: GenerateApp.providers.map((value) => ({
             name: value,
@@ -100,7 +111,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
       }
       const framework =
         flags.framework ??
-        (await select({
+        (await GenerateApp.io.select({
           message: 'Select the framework for the sample app',
           choices: frameworks.map((value) => ({
             name: value,
@@ -109,7 +120,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
         }))
       const library =
         flags.library ??
-        (await select({
+        (await GenerateApp.io.select({
           message: 'Select the library for the sample app',
           choices: GenerateApp.libraries.get(`${provider}-${framework}`)!.map((value) => ({
             name: value,
@@ -133,13 +144,13 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
 
       ux.action.start('Generating sample app')
 
-      await cloneWithDegit(`${APPS_GITHUB_LOCATION}/${appName}`, validatedFlags.path, flags.force)
+      await GenerateApp.io.clone(`${APPS_GITHUB_LOCATION}/${appName}`, validatedFlags.path, flags.force)
       // await cloneWithDegit(`${APPS_GITHUB_LOCATION}/${appName}#token-metadata`, validatedFlags.path, flags.force)
 
       ux.action.stop('Generated successfully!')
 
       if (!flags['no-input']) {
-        const configureLogin = await confirm({
+        const configureLogin = await GenerateApp.io.confirm({
           message: 'Automatically configure Affinidi Login?',
         })
         if (configureLogin) {
@@ -160,14 +171,14 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
             },
             name: 'Create new login config',
           })
-          const selectedConfig = await select({
+          const selectedConfig = await GenerateApp.io.select({
             message: 'Select a login configuration to use in your sample app',
             choices,
           })
           // Create a new login config
           if (selectedConfig.id === 'new-config') {
             const newConfigName = validateInputLength(
-              await input({
+              await GenerateApp.io.input({
                 message: `Enter a name for the login config`,
                 default: `sample-login-config-${Math.random().toString(36).slice(2, 7)}`,
               }),
@@ -181,12 +192,29 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
             }
             const createConfigOutput = await vpAdapterService.createLoginConfig(createLoginConfigInput)
             ux.action.stop('Created successfully!')
-            this.logJson({ loginConfig: createConfigOutput.auth })
-            this.warn(
-              this.chalk.yellowBright.bold(
-                "\nPlease save the clientSecret somewhere safe. It will be added to the app env's file. You will not be able to view it again.\n",
-              ),
-            )
+            // The client secret goes to the app's .env file, not to the terminal. It is saved straight away, so a
+            // failure in a later step cannot lose it.
+            const { clientId: newClientId, clientSecret: newClientSecret, issuer: newIssuer } = createConfigOutput.auth
+            this.logJson({ loginConfig: { clientId: newClientId, issuer: newIssuer } })
+            if (newClientSecret && newIssuer) {
+              await this.saveSecrets(
+                () =>
+                  configureAppEnvironment(validatedFlags.path, {
+                    clientId: newClientId,
+                    clientSecret: newClientSecret,
+                    issuer: newIssuer,
+                  }),
+                `Login configuration ${createConfigOutput.configurationId}`,
+                `affinidi login delete-config -i ${createConfigOutput.configurationId}`,
+              )
+              this.warn(
+                this.chalk.yellowBright.bold(
+                  provider === RefAppProvider.AUTH0
+                    ? "\nThe clientSecret is saved in the app's .env file until your Auth0 connection is set up with it. The .env file then gets the Auth0 client credentials instead. Keep the file private. You will not be able to view the secret again.\n"
+                    : "\nThe clientSecret is saved in the app's .env file. Keep that file private. You will not be able to view the secret again.\n",
+                ),
+              )
+            }
             selectedConfig.id = createConfigOutput.configurationId
             selectedConfig.auth = createConfigOutput.auth
           }
@@ -194,20 +222,29 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
           let clientId = selectedConfig.auth.clientId
           let clientSecret = selectedConfig.auth.clientSecret
           let issuer = selectedConfig.auth.issuer
-          let connectionName
+          let connectionName: string | undefined
 
           clientSecret ??= validateInputLength(
-            await password({
+            await GenerateApp.io.password({
               message: "What is the login configuration's client secret?",
               mask: true,
             }),
             INPUT_LIMIT,
           )
 
+          // Values the user typed are checked before anything is created with them, so a value .env cannot hold
+          // does not leave an Auth0 application or a token behind. With Auth0 the Affinidi values go to the Auth0
+          // connection instead of .env, so only the tenant URL is checked.
+          if (provider !== RefAppProvider.AUTH0) assertEnvValuesWritable({ clientId, clientSecret, issuer })
+
           if (provider === RefAppProvider.AUTH0) {
-            const domain = validateInputLength(await input({ message: 'What is your Auth0 tenant URL?' }), INPUT_LIMIT)
+            const domain = validateInputLength(
+              await GenerateApp.io.input({ message: 'What is your Auth0 tenant URL?' }),
+              INPUT_LIMIT,
+            )
+            assertEnvValuesWritable({ issuer: domain })
             const accessToken = validateInputLength(
-              await password({ message: 'What is your Auth0 access token?' }),
+              await GenerateApp.io.password({ message: 'What is your Auth0 access token?' }),
               TOKEN_LIMIT,
             )
             ux.action.start('Creating Auth0 resources')
@@ -220,9 +257,9 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
               selectedConfig.auth.issuer,
               connectionName,
               {
-                callbackUrl: GenerateApp.apps.appName.redirectUris.callbackUrl,
-                logOutUrl: GenerateApp.apps.appName.redirectUris.logOutUrl!,
-                webOriginUrl: GenerateApp.apps.appName.redirectUris.webOriginUrl!,
+                callbackUrl: GenerateApp.apps[appName].redirectUris.callbackUrl,
+                logOutUrl: GenerateApp.apps[appName].redirectUris.logOutUrl!,
+                webOriginUrl: GenerateApp.apps[appName].redirectUris.webOriginUrl!,
               },
             )
             clientId = auth0ClientId
@@ -234,7 +271,7 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
           const tokenMetadata = getAppMetadataToken(GenerateApp.apps, appName)
           let tokenParams
           if (tokenMetadata) {
-            const configureToken = await confirm({
+            const configureToken = await GenerateApp.io.confirm({
               message:
                 'Configure Personal Access Token to enable features like credential issuance and Affinidi Iota Framework?',
             })
@@ -243,21 +280,42 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
               const keypair = generateKeyPair(uuidv4(), SupportedAlgorithms.RS256)
               const jwks = keypair.jwks as JsonWebKeySetDto
               const tokenName = `sample-app-token-${Math.random().toString(36).slice(2, 7)}`
+              const { id: projectId } = await bffService.getActiveProject()
               const token = await createToken(tokenName, SupportedAlgorithms.RS256, jwks)
-              const promises = [addPrincipal(token.id), bffService.getActiveProject()]
-              const [, activeProject] = await Promise.all(promises)
-              const projectId = activeProject!.id
-              await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
               tokenParams = {
                 projectId,
                 tokenId: token.id,
                 privateKey: keypair.privateKey as string,
               }
+              // The private key goes to the app's .env file, not to the terminal. It is saved before the permission
+              // steps, so a failure there cannot lose it.
+              const savedTokenParams = tokenParams
+              await this.saveSecrets(
+                () =>
+                  configureAppEnvironment(
+                    validatedFlags.path,
+                    { clientId, clientSecret, issuer, connectionName },
+                    savedTokenParams,
+                  ),
+                `Personal Access Token ${token.id}`,
+                `affinidi token delete-token -i ${token.id}`,
+              )
+              try {
+                await addPrincipal(token.id)
+                await updatePolicies(token.id, projectId, tokenMetadata.policy.actions, [`*:${projectId}:*`])
+              } catch (error) {
+                throw new CLIError(
+                  `Personal Access Token ${token.id} was created and its private key saved to the app's .env file, ` +
+                    `but its permissions on the active project could not be set: ${(error as Error).message}\n` +
+                    `Delete it with \`affinidi token delete-token -i ${token.id}\` and run this command again.`,
+                )
+              }
+
               ux.action.stop('Created successfully!')
-              this.logJson(tokenParams)
+              this.logJson({ projectId: tokenParams.projectId, tokenId: tokenParams.tokenId })
               this.warn(
                 this.chalk.yellowBright.bold(
-                  "\nPlease save the privateKey somewhere safe. It will be added to the app env's file. You will not be able to view it again.\n",
+                  "\nThe privateKey is saved in the app's .env file. Keep that file private. You will not be able to view the key again.\n",
                 ),
               )
             }
@@ -278,6 +336,20 @@ export default class GenerateApp extends BaseCommand<typeof GenerateApp> {
     } catch (err: any) {
       if (!err?.oclif) throw new CLIError('Unexpected error while generating sample app')
       else throw new CLIError(err)
+    }
+  }
+
+  // Saves secrets that cannot be shown again. If that fails, the error names what was created and how to remove it,
+  // so the user can start over instead of being left with a credential nobody can see.
+  private async saveSecrets(save: () => Promise<void>, created: string, removeCommand: string): Promise<void> {
+    try {
+      await save()
+    } catch (error) {
+      throw new CLIError(
+        `${created} was created, but its secret could not be saved to the app's .env file: ${
+          (error as Error).message
+        }\n` + `The secret cannot be shown again. Remove it with \`${removeCommand}\` and run this command again.`,
+      )
     }
   }
 }
