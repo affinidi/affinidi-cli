@@ -28,6 +28,22 @@ const portNotPermittedMessage = (port: number) =>
   `\n💥 Affinidi CLI is not allowed to listen on port [${port}], which it relies on for login.\n` +
   `On Windows the port may be in a reserved range; check with: netsh interface ipv4 show excludedportrange protocol=tcp`
 
+// The Portal backend's code is 32 random bytes in base64url (43 characters). The range leaves room for a longer
+// code later, and keeps anything else out of the request header it is sent in.
+const EXCHANGE_CODE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+
+/**
+ * Reads the one-time exchange code from the login callback's query. A missing, empty, repeated or malformed value
+ * counts as no code.
+ */
+export const exchangeCodeFromCallback = (query: express.Request['query']): string | undefined => {
+  const value = query.exchange_code
+  return typeof value === 'string' && EXCHANGE_CODE_PATTERN.test(value) ? value : undefined
+}
+
+export const MISSING_EXCHANGE_CODE_MESSAGE =
+  "The login did not return a one-time login code, so Affinidi CLI did not collect the session. Run 'affinidi login' to try again."
+
 const listen = (server: http.Server, port: number, host: string) =>
   new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {
@@ -132,7 +148,15 @@ export class BFFAuthProvider implements AuthProvider {
           this.handleError({ reject, req, res, timeout })
           shutDown()
         } else {
-          await this.handleSuccess({ privateKey, resolve, reject, res, timeout, state })
+          await this.handleSuccess({
+            privateKey,
+            resolve,
+            reject,
+            res,
+            timeout,
+            state,
+            exchangeCode: exchangeCodeFromCallback(req.query),
+          })
           shutDown()
         }
       })
@@ -208,7 +232,11 @@ export class BFFAuthProvider implements AuthProvider {
    * Handles `Success` case when the user accepts
    * the access to the personal data.
    * This is the example of the accept endpoint call:
-   * http://127.0.0.1:64287/callback
+   * http://127.0.0.1:64287/callback?exchange_code=<one-time code>
+   *
+   * The Portal backend sends the one-time exchange code only to the browser that completed the login, through this
+   * loopback redirect. The session is collected with both the state and the code. A callback without a code fails
+   * the login: the state alone is in the login link, so it does not show who completed the login.
    * @param params
    * @private
    */
@@ -219,13 +247,21 @@ export class BFFAuthProvider implements AuthProvider {
     res: express.Response
     timeout: NodeJS.Timeout
     state: string
+    exchangeCode: string | undefined
   }) {
-    const { privateKey, resolve, reject, res, timeout, state } = params
+    const { privateKey, resolve, reject, res, timeout, state, exchangeCode } = params
 
     clearTimeout(timeout)
+    if (!exchangeCode) {
+      this.logger.debug('The login callback carried no valid exchange code')
+      reject(MISSING_EXCHANGE_CODE_MESSAGE)
+      res.end(authResultPage('Login failed', MISSING_EXCHANGE_CODE_MESSAGE))
+      return
+    }
+
     try {
       this.logger.debug('Getting session')
-      const encryptedSessionIdBase64 = await bffService.getSessionId(state)
+      const encryptedSessionIdBase64 = await bffService.getSessionId(state, exchangeCode)
       const encryptedSessionId = Buffer.from(encryptedSessionIdBase64, 'base64').toString('utf-8')
       const sessionId = await decryptSessionIdWithPrivateKey(encryptedSessionId, privateKey)
       this.logger.debug('Received session')
