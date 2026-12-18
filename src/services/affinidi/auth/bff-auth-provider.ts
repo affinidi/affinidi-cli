@@ -42,7 +42,7 @@ export const exchangeCodeFromCallback = (query: express.Request['query']): strin
 }
 
 export const MISSING_EXCHANGE_CODE_MESSAGE =
-  "The login did not return a one-time login code, so Affinidi CLI did not collect the session. Run 'affinidi login' to try again."
+  "Login could not be completed because the browser didn't return the expected confirmation. Run 'affinidi start' and finish the login in the browser window it opens."
 
 const listen = (server: http.Server, port: number, host: string) =>
   new Promise<void>((resolve, reject) => {

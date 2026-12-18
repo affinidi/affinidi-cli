@@ -411,12 +411,15 @@ describe('BFFAuthProvider', () => {
     expect(await login).to.equal(NEW_SESSION)
   })
 
-  // An HTTP error object carries its request headers, the session cookie among them. Only its message is logged.
-  it('logs no session cookie when collecting the session fails', async () => {
+  // An HTTP error object carries its request headers, the session cookie and the exchange code among them. Only its
+  // message is logged.
+  it('logs no session cookie or exchange code when collecting the session fails', async () => {
     const originalGetSessionId = bffService.getSessionId
     bffService.getSessionId = async () => {
       throw Object.assign(new Error('Request failed with status code 500'), {
-        config: { headers: { Cookie: `${config.bffCookieName}=${OLD_SESSION}` } },
+        config: {
+          headers: { Cookie: `${config.bffCookieName}=${OLD_SESSION}`, 'affinidi-exchange-code': EXCHANGE_CODE },
+        },
       })
     }
 
@@ -431,13 +434,14 @@ describe('BFFAuthProvider', () => {
       expect(rejected).to.equal(true)
       expect(logLines.join('\n')).to.contain('Request failed with status code 500')
       expect(logLines.join('\n')).not.to.contain(OLD_SESSION)
+      expect(logLines.join('\n')).not.to.contain(EXCHANGE_CODE)
     } finally {
       bffService.getSessionId = originalGetSessionId
     }
   })
 
   // The state is in the login link, so whoever holds the link knows it. Without the code that only the browser which
-  // completed the login receives, the session is never requested (DPB-D01).
+  // completed the login receives, the session is never requested.
   for (const [name, query] of [
     ['no code', ''],
     ['an empty code', '?exchange_code='],
