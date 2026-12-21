@@ -32,6 +32,19 @@ describe('bffService', () => {
     })
   })
 
+  describe('getSessionId', () => {
+    it('sends the one-time exchange code in a header, not in the URL', async () => {
+      nock(config.bffHost, { reqheaders: { 'affinidi-exchange-code': 'one-time-code' } })
+        .get('/api/session-id')
+        .query((query) => query.state === 'abc' && Object.keys(query).length === 1)
+        .reply(200, { sessionId: 'encrypted-session-id' })
+
+      const sessionId = await bffService.getSessionId('abc', 'one-time-code')
+
+      expect(sessionId).to.equal('encrypted-session-id')
+    })
+  })
+
   describe('logout', () => {
     const originalClear = credentialsVault.clear
     const originalGetSessionId = credentialsVault.getSessionId

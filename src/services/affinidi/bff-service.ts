@@ -97,10 +97,17 @@ export class BFFService {
     }
   }
 
-  public async getSessionId(state: string): Promise<string> {
+  /**
+   * Collects the session of a browser login with its state and the one-time exchange code from the login callback.
+   * The code goes in a header rather than the URL, so it stays out of access logs.
+   */
+  public async getSessionId(state: string, exchangeCode: string): Promise<string> {
     const headers = await getBFFHeaders()
     try {
-      const res = await instance.get('/api/session-id', { params: { state: state }, headers })
+      const res = await instance.get('/api/session-id', {
+        params: { state },
+        headers: { ...headers, 'affinidi-exchange-code': exchangeCode },
+      })
       return res.data.sessionId
     } catch (error) {
       handleServiceError(error)

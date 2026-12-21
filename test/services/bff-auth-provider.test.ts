@@ -7,13 +7,20 @@ import { inspect } from 'util'
 import { expect } from 'chai'
 import { CompactEncrypt, generateKeyPair, KeyLike } from 'jose'
 import nock from 'nock'
-import { BFFAuthProvider, CALLBACK_HOSTS } from '../../src/services/affinidi/auth/bff-auth-provider.js'
+import {
+  BFFAuthProvider,
+  CALLBACK_HOSTS,
+  MISSING_EXCHANGE_CODE_MESSAGE,
+} from '../../src/services/affinidi/auth/bff-auth-provider.js'
 import { LoggerAdapter } from '../../src/services/affinidi/logger/logger-adapter.js'
 import { credentialsVault } from '../../src/services/credentials-vault.js'
 import { config } from '../../src/services/env-config.js'
 
 const OLD_SESSION = 'OLD-SESSION-COOKIE-VALUE'
 const NEW_SESSION = 'NEW-SESSION-VALUE'
+// Shaped like the Portal backend's code: 32 random bytes in base64url.
+const EXCHANGE_CODE = 'Xq3vT9b2LmN8pR4sW6yZ1aC5dF7gH0jK2lM4nP6qR8s'
+const WITH_CODE = `?exchange_code=${EXCHANGE_CODE}`
 
 const listenOnce = (port: number, host: string) =>
   new Promise<number>((resolve, reject) => {
@@ -223,13 +230,13 @@ describe('BFFAuthProvider', () => {
   }
 
   it('stores the session from a completed login', async () => {
-    nock(config.bffHost)
+    nock(config.bffHost, { reqheaders: { 'affinidi-exchange-code': EXCHANGE_CODE } })
       .get('/api/session-id')
       .query({ state: 'state-1' })
       .reply(200, { sessionId: await encryptedNewSession() })
 
     const { login } = await startLogin()
-    expect(await callback('127.0.0.1', port, '')).to.equal(200)
+    expect(await callback('127.0.0.1', port, WITH_CODE)).to.equal(200)
 
     expect(await login).to.equal(NEW_SESSION)
     expect(storedSession).to.equal(NEW_SESSION)
@@ -359,7 +366,7 @@ describe('BFFAuthProvider', () => {
 
   // A request a web page sends through DNS rebinding reaches 127.0.0.1 but names the page's host.
   it('refuses a callback addressed to another host name, and still completes the login', async () => {
-    nock(config.bffHost)
+    nock(config.bffHost, { reqheaders: { 'affinidi-exchange-code': EXCHANGE_CODE } })
       .get('/api/session-id')
       .query({ state: 'state-1' })
       .reply(200, { sessionId: await encryptedNewSession() })
@@ -370,7 +377,7 @@ describe('BFFAuthProvider', () => {
     })
 
     expect(rebound).to.equal(403)
-    expect(await callback('127.0.0.1', port, '', { host: `localhost:${port}` })).to.equal(200)
+    expect(await callback('127.0.0.1', port, WITH_CODE, { host: `localhost:${port}` })).to.equal(200)
     expect(await login).to.equal(NEW_SESSION)
   })
 
@@ -385,7 +392,7 @@ describe('BFFAuthProvider', () => {
     const released = new Promise<void>((resolve) => {
       release = resolve
     })
-    nock(config.bffHost)
+    nock(config.bffHost, { reqheaders: { 'affinidi-exchange-code': EXCHANGE_CODE } })
       .get('/api/session-id')
       .query({ state: 'state-1' })
       .reply((_uri, _body, reply) => {
@@ -394,7 +401,7 @@ describe('BFFAuthProvider', () => {
       })
 
     const { login } = await startLogin()
-    const first = callback('127.0.0.1', port, '')
+    const first = callback('127.0.0.1', port, WITH_CODE)
     await requested
     const second = await callback('127.0.0.1', port, '?state=error&type=access_denied&description=request_declined')
     release()
@@ -404,18 +411,21 @@ describe('BFFAuthProvider', () => {
     expect(await login).to.equal(NEW_SESSION)
   })
 
-  // An HTTP error object carries its request headers, the session cookie among them. Only its message is logged.
-  it('logs no session cookie when collecting the session fails', async () => {
+  // An HTTP error object carries its request headers, the session cookie and the exchange code among them. Only its
+  // message is logged.
+  it('logs no session cookie or exchange code when collecting the session fails', async () => {
     const originalGetSessionId = bffService.getSessionId
     bffService.getSessionId = async () => {
       throw Object.assign(new Error('Request failed with status code 500'), {
-        config: { headers: { Cookie: `${config.bffCookieName}=${OLD_SESSION}` } },
+        config: {
+          headers: { Cookie: `${config.bffCookieName}=${OLD_SESSION}`, 'affinidi-exchange-code': EXCHANGE_CODE },
+        },
       })
     }
 
     try {
       const { login } = await startLogin()
-      await callback('127.0.0.1', port, '')
+      await callback('127.0.0.1', port, WITH_CODE)
 
       let rejected = false
       await login.catch(() => {
@@ -424,8 +434,33 @@ describe('BFFAuthProvider', () => {
       expect(rejected).to.equal(true)
       expect(logLines.join('\n')).to.contain('Request failed with status code 500')
       expect(logLines.join('\n')).not.to.contain(OLD_SESSION)
+      expect(logLines.join('\n')).not.to.contain(EXCHANGE_CODE)
     } finally {
       bffService.getSessionId = originalGetSessionId
     }
   })
+
+  // The state is in the login link, so whoever holds the link knows it. Without the code that only the browser which
+  // completed the login receives, the session is never requested.
+  for (const [name, query] of [
+    ['no code', ''],
+    ['an empty code', '?exchange_code='],
+    ['a repeated code', `${WITH_CODE}&exchange_code=${EXCHANGE_CODE}`],
+    ['a malformed code', '?exchange_code=not%20a%20code%0D%0AX-Injected:%201'],
+  ]) {
+    it(`fails the login without asking for the session when the callback has ${name}`, async () => {
+      const sessionRequest = nock(config.bffHost).get('/api/session-id').query(true).reply(500)
+
+      const { login } = await startLogin()
+      expect(await callback('127.0.0.1', port, query)).to.equal(200)
+
+      let reason: unknown
+      await login.catch((error) => {
+        reason = error
+      })
+      expect(reason).to.equal(MISSING_EXCHANGE_CODE_MESSAGE)
+      expect(sessionRequest.isDone(), 'the session was requested').to.equal(false)
+      expect(storedSession).to.equal(undefined)
+    })
+  }
 })
